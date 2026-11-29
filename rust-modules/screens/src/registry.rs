@@ -139,6 +139,11 @@ pub enum AppFx {
     /// `AppMsg::Update`; its state also reaches pages as each frame's publication
     /// ([`LibraryLike::update_status`]), which is what a page reads when nothing was pressed.
     Update(UpdateCmd),
+    /// **Read what a start of the panel's file would play** (this fork): the Audio & Subtitles panel's
+    /// ask, with the tracks it shows, answered on the ordered lane with an addressed
+    /// [`AppMsg::TracksExpected`] holding what is known now; the reading itself lands later in each
+    /// frame's publication ([`MetadataLike::expected_tracks`]).
+    ExpectTracks(Box<plx_data::metadata::PreplayTracks>),
     /// The platform's packet-player probe; answered like the trace, by an addressed event.
     PacketProbe(plx_os::tv::packet_probe::Command),
     /// A store command, executed as a `Deliver` to the store machine in the same drain.
@@ -174,6 +179,7 @@ pub enum InlineAppFx {
     Session(plx_session::auth::SessionCmd),
     PlaybackTrace(plx_os::playback_trace::Command),
     Update(UpdateCmd),
+    ExpectTracks(Box<plx_data::metadata::PreplayTracks>),
     PacketProbe(plx_os::tv::packet_probe::Command),
     Store(StoreId, StoreCmd),
     StoreWork(StoreWork),
@@ -225,6 +231,7 @@ impl plx_machine::machine::AppEffect for AppFx {
             Self::Session(v) => Inline(InlineAppFx::Session(v)),
             Self::PlaybackTrace(v) => Inline(InlineAppFx::PlaybackTrace(v)),
             Self::Update(v) => Inline(InlineAppFx::Update(v)),
+            Self::ExpectTracks(v) => Inline(InlineAppFx::ExpectTracks(v)),
             Self::PacketProbe(v) => Inline(InlineAppFx::PacketProbe(v)),
             Self::Store(id, v) => Inline(InlineAppFx::Store(id, v)),
             Self::StoreWork(v) => Inline(InlineAppFx::StoreWork(v)),
@@ -1758,6 +1765,11 @@ pub trait MetadataLike: AppLike + Sized {
     fn subtitle_search<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::subsearch::SubSearchView<'a>> {
         None
     }
+    /// **What a start of `(sid, rk)`'s file would play with no pick** (this fork), once the application has
+    /// read it ([`AppFx::ExpectTracks`]). PROVIDED, `None` (the panel then shows the server's selection).
+    fn expected_tracks(_cx: &Cx<'_, Self>, _sid: plx_plex::plex::ServerId, _rk: &str) -> Option<plx_data::metadata::ExpectedTracks> {
+        None
+    }
 }
 
 /// A host that publishes Home's retained catalog view. The view is borrowed from the rig-owned
@@ -1926,6 +1938,8 @@ pub enum AppMsg {
     PlaybackTrace(plx_os::playback_trace::Status),
     /// The self-updater's state after a page's [`UpdateCmd`], addressed to that page.
     Update(UpdateStatus),
+    /// What a start of the asked file would play, as far as it is known, after [`AppFx::ExpectTracks`].
+    TracksExpected(Option<plx_data::metadata::ExpectedTracks>),
     PacketProbe(plx_os::tv::packet_probe::Status),
     Session(plx_session::auth::owner::SessionEvent),
     Consent(ConsentCmd),

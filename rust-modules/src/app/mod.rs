@@ -58,6 +58,7 @@ pub(crate) mod clock;
 mod clock_notice;
 mod server_security_notice;
 mod update;
+mod expect;
 mod hint_taught;
 mod recorder;
 mod window_activity;

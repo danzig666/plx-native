@@ -5075,6 +5075,9 @@ mod track_memory_tests;
 #[cfg(test)]
 #[path = "plan_show_language_tests.rs"]
 mod show_language_tests;
+#[path = "plan_expect.rs"]
+mod expect;
+pub use expect::{expected_choice, ExpectInputs};
 
 #[cfg(test)]
 #[path = "plan_dolby_vision_tests.rs"]

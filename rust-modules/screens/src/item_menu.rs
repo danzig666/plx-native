@@ -1140,6 +1140,19 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
             // The menu is the thing the Home hold hint teaches; once ANY card screen has
             // opened one the lesson retires for this input owner, through its typed effect.
             fx.push(Fx::HoldHint(plx_machine::machine::HoldHintEvent::Learned));
+            // This fork: ask what a start would play, so the Audio & Subtitles pages check it.
+            if let Some(hero) = self.hero.as_ref().filter(|h| !h.tracks.tracks().audio.is_empty()) {
+                fx.push(Fx::App(AppFx::ExpectTracks(Box::new(hero.tracks.tracks().clone()))));
+            }
+        }
+        // This fork: once the reading lands the Audio & Subtitles pages move their checks to it.
+        let landed = self.hero.as_mut().is_some_and(|hero| {
+            let (sid, rk) = (hero.tracks.tracks().sid, hero.tracks.tracks().rk.clone());
+            hero.tracks.set_expected(H::expected_tracks(cx, sid, &rk))
+        });
+        if landed {
+            step!(self, Event::Refresh { keep: None });
+            fx.invalidate(plx_machine::present::Provenance::Landing(plx_machine::machine::MachineId::Cache));
         }
         // Everything else the menu's own (`Menu::on_screen`): the open and the close (a hero menu's glass runs
         // the morph back into its control however the surface was dismissed), the tick, the focus, OK and a

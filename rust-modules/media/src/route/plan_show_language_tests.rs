@@ -151,3 +151,23 @@ fn a_pre_play_audio_pick_beats_the_show() {
     let tracks = [audio(1, "hun", false, true), audio(2, "eng", true, false)];
     assert_eq!(audio_intents(&tracks, hungarian_show(), 2)[0], AudioIntent::Selection(1));
 }
+
+// ---- what the Audio & Subtitles panel shows: what a start plays (`expected_choice`) ---------------
+
+/// The report (2026-11-29, Super Kitties): the Hungarian dub is the file's default and the server's
+/// selection, the account is English with "always show" English subtitles, and the show sets nothing.
+/// A start plays English with English subtitles, so that is what the panel must show; with the show
+/// set to Hungarian and its subtitles manual, Hungarian and none.
+#[test]
+fn the_panel_expects_what_a_start_plays() {
+    let mut item = episode(vec![text_sub(5, "eng")]);
+    item.audio = vec![audio(1, "hun", true, true), audio(2, "eng", false, false)];
+    let unset = ShowLangPrefs::default();
+    let account = ExpectInputs { show: &unset, account_audio: Some("en"), account_subs: Some((Some("en"), 2, 0)), memory: &[] };
+    assert_eq!(expected_choice(&item, &account), (2, 5), "the account's English and its subtitles");
+    let set = ShowLangPrefs { audio: Some("hu-HU".into()), subtitle: None, subtitle_mode: 0 };
+    let show = ExpectInputs { show: &set, ..account };
+    assert_eq!(expected_choice(&item, &show), (1, 0), "the show's Hungarian, subtitles off");
+    let nobody = ExpectInputs { show: &unset, account_audio: None, account_subs: None, memory: &[] };
+    assert_eq!(expected_choice(&item, &nobody), (1, 0), "no rule: the file's default, no subtitle");
+}

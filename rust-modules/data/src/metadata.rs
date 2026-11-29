@@ -3159,6 +3159,21 @@ pub struct PreplayTracks {
     pub pick: Option<PreplayPick>,
 }
 
+/// **What a start of the file would play with no pick** (this fork): the audio and subtitle the
+/// plan's own ladder lands on for the item (the show's settings, the profile's remembered picks, the
+/// server's selection and the account's rules, `route::expected_choice`), read off the frame by the
+/// application and shown by the Audio & Subtitles panel, so the panel shows what will play rather
+/// than only the server's selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpectedTracks {
+    /// The file these are of ([`PreplayPick::is_for`]'s key).
+    pub part_id: i64,
+    /// The audio stream id (`0`: the file lists none).
+    pub audio_sid: i64,
+    /// The subtitle stream id, `0` for none.
+    pub sub_sid: i64,
+}
+
 /// **Where the picker's tracks come from**, borrowed from the loaded page: the identity of the item
 /// they describe and its file's part and lists.
 struct PreplaySource<'a> {

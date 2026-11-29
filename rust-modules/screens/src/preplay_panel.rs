@@ -128,6 +128,8 @@ pub struct PreplayPanelScreen {
     arg: PreplayArg,
     /// The tracks, the choice and the menu that shows them, on the host [`host_of`] names.
     picker: PickerState,
+    /// This fork: the panel has asked what a start would play (`AppFx::ExpectTracks`), once.
+    asked: bool,
 }
 
 impl PreplayPanelScreen {
@@ -135,7 +137,7 @@ impl PreplayPanelScreen {
     /// cannot say gets an empty set, which lists its two rows with nothing behind them.
     pub fn new(entry: EntryId, arg: PreplayArg, tracks: PreplayTracks) -> Self {
         let picker = PickerState::new(tracks, host_of(&arg));
-        Self { entry, arg, picker }
+        Self { entry, arg, picker, asked: false }
     }
 
     pub fn picker(&self) -> &PickerState {
@@ -185,9 +187,22 @@ pub(crate) fn commit_pick<H: AppLike>(
     fx.push(Fx::App(AppFx::Content(ContentReq::CommitPreplayPick { tracks, sel, source })));
 }
 
-impl<H: AppLike<Memory = PageMemory>> Machine<H> for PreplayPanelScreen {
+impl<H: AppLike<Memory = PageMemory> + MetadataLike> Machine<H> for PreplayPanelScreen {
     type Ev = ScreenEvent<H>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
+        // This fork: on a Detail page the checks show what a start would play, once the application has read
+        // it; until then (and on the failure screen, whose rows are seeded from the attempt) the server's
+        // selection.
+        if matches!(self.arg.source, Source::Page) && !self.picker.tracks().audio.is_empty() {
+            if !self.asked {
+                self.asked = true;
+                fx.push(Fx::App(AppFx::ExpectTracks(Box::new(self.picker.tracks().clone()))));
+            }
+            let tracks = self.picker.tracks();
+            if self.picker.set_expected(H::expected_tracks(cx, tracks.sid, &tracks.rk.clone())) {
+                fx.invalidate(plx_machine::present::Provenance::Landing(plx_machine::machine::MachineId::Cache));
+            }
+        }
         // all of it the menu's (`Menu::on_screen`): BACK and LEFT pop a page, RIGHT enters a drill-in row; at the
         // root LEFT is inert and BACK closes; however the surface was dismissed the glass runs its morph back
         match self.picker.on_screen(ev, cx, self.entry, fx) {
@@ -532,6 +547,23 @@ pub(crate) mod tests {
         drive(&mut page, |p, fx| press(p, ScreenEvent::Activate(elem(PickRow::OpenSubtitles)), fx));
         let fx = drive(&mut page, |p, fx| press(p, ScreenEvent::Activate(elem(PickRow::SubOff)), fx));
         assert!(!fx.iter().any(|f| matches!(f, Fx::Nav(_))), "a Detail page's panel stays up with the check moved");
+    }
+
+    /// **This fork: a Detail page's panel asks once what a start would play** (with the tracks it shows), so the
+    /// application can read it; the failure screen's panel, seeded from the attempt, asks nothing.
+    #[test]
+    fn a_page_panel_asks_once_what_a_start_would_play() {
+        let asks = |fx: &[Fx<HostFixture>]| fx.iter().filter(|f| matches!(f, Fx::App(AppFx::ExpectTracks(_)))).count();
+        let mut page = panel();
+        let first = drive(&mut page, |p, fx| { Machine::<HostFixture>::step(p, &ScreenEvent::Mount, &cx(), fx); });
+        assert_eq!(asks(&first), 1);
+        let again = drive(&mut page, |p, fx| {
+            Machine::<HostFixture>::step(p, &ScreenEvent::Tick(plx_machine::machine::Tick { ms: 16, dt_us: 16_667 }), &cx(), fx);
+        });
+        assert_eq!(asks(&again), 0, "once");
+        let mut failed = panel_from(Source::Failed { part_id: 7, pick: None });
+        let fx = drive(&mut failed, |p, fx| { Machine::<HostFixture>::step(p, &ScreenEvent::Mount, &cx(), fx); });
+        assert_eq!(asks(&fx), 0);
     }
 
     // ---- the hero control's morph ------------------------------------------------------------

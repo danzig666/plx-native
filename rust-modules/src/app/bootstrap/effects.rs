@@ -283,7 +283,7 @@ pub(crate) fn inline(effect: &plx_screens::registry::InlineAppFx) -> Result<Valu
         InlineAppFx::Store(id, command) => Ok(json!({"store":id.ord().0,"command":store(command)?})),
         InlineAppFx::StoreWork(work) => Ok(json!({"work":work_value(work)?})),
         InlineAppFx::PlaybackTrace(_) | InlineAppFx::PacketProbe(_) | InlineAppFx::Consent(_) | InlineAppFx::Huds(_)
-            | InlineAppFx::Update(_) => Err("unsupported Home application effect"),
+            | InlineAppFx::Update(_) | InlineAppFx::ExpectTracks(_) => Err("unsupported Home application effect"),
     }
 }
 

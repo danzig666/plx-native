@@ -32,6 +32,12 @@ use super::track_memory::{SubMode, TrackContext};
 // says what is remembered about it; every public name keeps its `route::` path.
 #[path = "decision_memory.rs"]
 mod memory;
+
+/// The profile's track memory on `sid`'s server (MAIN THREAD), for the Audio & Subtitles panel's
+/// expectation (`route::expect`), the same capture a resolve takes.
+pub(super) fn track_memory_for(sid: ServerId) -> Vec<plx_plex::plex::session::prefs::TrackMemoryEntry> {
+    recalled_track_memory(sid)
+}
 pub use memory::{remember_version_that_played, version_on_trial_pending};
 pub use memory::{attempt_media, attempt_version, begin_recovery, commit_preplay_pick, failed_pick, hold_pick_for_retry, PreplayItem};
 pub use memory::{

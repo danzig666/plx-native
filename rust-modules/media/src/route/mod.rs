@@ -24,6 +24,8 @@ pub use server_selection::{settle_start_selection, start_selection_pending};
 #[cfg(any(test, feature = "test-support"))]
 pub use server_selection::arm_start_selection_for_test;
 mod track_memory;
+mod expect;
+pub use expect::{expect_ask, expected_tracks, ExpectAsk};
 
 pub use decision::*;
 /// The playback backends a composition supplies, for the layers (screens) that read the set the

@@ -103,6 +103,11 @@ pub struct TrackSet<'a> {
     pub part_id: i64,
     pub audio: &'a [Stream],
     pub subs: &'a [Stream],
+    /// What a start would play with no pick (this fork's [`ExpectedTracks`], read off the frame by the
+    /// application): with no pick for a half, that half reads it, ahead of the server's selection.
+    ///
+    /// [`ExpectedTracks`]: plx_data::metadata::ExpectedTracks
+    pub expected: Option<plx_data::metadata::ExpectedTracks>,
 }
 
 /// What is chosen, as indices into [`TrackSet`]'s lists; `sub: None` is Off.
@@ -118,14 +123,16 @@ fn offered(s: &Stream) -> bool {
     !s.external || s.sidecar_renderable()
 }
 
-/// What is chosen: the pick when there is one for this file, over what the server has selected
-/// (`Stream.selected`), falling back to the file's default audio and to Off, which is what the plan
-/// starts from. The ONE reading of a [`PreplayPick`] into indices; the panel's seed, its carried choice
+/// What is chosen: the pick when there is one for this file, over what a start would play
+/// ([`TrackSet::expected`], this fork), over what the server has selected (`Stream.selected`),
+/// falling back to the file's default audio and to Off, which is what the plan starts from. The ONE reading of a [`PreplayPick`] into indices; the panel's seed, its carried choice
 /// and each pick's diff all come through it.
 pub fn chosen(set: TrackSet<'_>, pick: Option<&PreplayPick>) -> Chosen {
     let pick = pick.filter(|p| p.is_for(set.part_id));
+    let expected = set.expected.filter(|e| e.part_id == set.part_id);
     let audio = pick
         .and_then(|p| set.audio.iter().position(|s| s.id == p.audio_sid))
+        .or_else(|| expected.and_then(|e| set.audio.iter().position(|s| s.id == e.audio_sid)))
         .or_else(|| set.audio.iter().position(|s| s.selected))
         .or_else(|| set.audio.iter().position(|s| s.default))
         .unwrap_or(0);
@@ -133,7 +140,11 @@ pub fn chosen(set: TrackSet<'_>, pick: Option<&PreplayPick>) -> Chosen {
     // checked while the server still has a track selected (the page then lists it, see
     // `PickerCore::model`).
     let sub = match pick.map_or(SubPick::Server, |p| p.sub) {
-        SubPick::Server => set.subs.iter().position(|s| s.selected),
+        SubPick::Server => match expected {
+            Some(e) if e.sub_sid == 0 => None,
+            Some(e) if set.subs.iter().any(|s| s.id == e.sub_sid) => set.subs.iter().position(|s| s.id == e.sub_sid),
+            _ => set.subs.iter().position(|s| s.selected),
+        },
         SubPick::Off => None,
         SubPick::Track(id) => set.subs.iter().position(|s| s.id == id),
     };
@@ -334,15 +345,30 @@ pub struct PickerCore {
     /// [`Selection::pick`]. `None` until there is one: the rows then read the server's selection.
     /// What the panel shows ([`Self::now`]) is [`chosen`] of it, never a second field.
     pick: Option<PreplayPick>,
+    /// What a start would play with no pick, once the application has read it ([`TrackSet::expected`]).
+    expected: Option<plx_data::metadata::ExpectedTracks>,
 }
 
 impl PickerCore {
     pub fn new(tracks: plx_data::metadata::PreplayTracks) -> Self {
-        Self { pick: tracks.pick, tracks }
+        Self { pick: tracks.pick, tracks, expected: None }
     }
 
     fn set(&self) -> TrackSet<'_> {
-        TrackSet { part_id: PreplayItem::of(&self.tracks).part_id, audio: &self.tracks.audio, subs: &self.tracks.subs }
+        TrackSet { part_id: PreplayItem::of(&self.tracks).part_id, audio: &self.tracks.audio, subs: &self.tracks.subs,
+            expected: self.expected }
+    }
+
+    /// **Take what a start would play** (this fork), as the host publishes it for the item: `true` when it
+    /// changed what the rows show, so the host rebuilds the page with the check moved.
+    pub fn set_expected(&mut self, expected: Option<plx_data::metadata::ExpectedTracks>) -> bool {
+        let expected = expected.filter(|e| e.part_id == self.set().part_id);
+        if expected.is_none() || expected == self.expected {
+            return false;
+        }
+        let before = self.now();
+        self.expected = expected;
+        self.now() != before
     }
 
     pub fn tracks(&self) -> &plx_data::metadata::PreplayTracks {
@@ -423,6 +449,16 @@ impl PickerState {
         let mut s = Self { core: PickerCore::new(tracks), menu: Menu::new(host, Class::Picker, plx_ui::table_screen::BAND_BASE) };
         s.step(Event::ReplaceRoot { slide: None });
         s
+    }
+
+    /// **What a start would play arrived** (this fork, [`PickerCore::set_expected`]): rebuild the page with the
+    /// check moved, keeping focus where it is. `true` when anything on the panel changed.
+    pub fn set_expected(&mut self, expected: Option<plx_data::metadata::ExpectedTracks>) -> bool {
+        if !self.core.set_expected(expected) {
+            return false;
+        }
+        self.step(Event::Refresh { keep: None });
+        true
     }
 
     /// The menu: what the host draws, registers stops on and answers focus questions with.
@@ -523,7 +559,7 @@ mod tests {
     #[test]
     fn the_first_page_has_two_rows_reading_the_current_tracks() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, expected: None };
         let now = chosen(set, None);
         assert_eq!(now, Chosen { audio: 1, sub: None });
         let form = root_form(set, now);
@@ -682,7 +718,7 @@ mod tests {
     #[test]
     fn a_subtitle_pick_carries_both_ids_and_off_is_zero() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, expected: None };
         let on = select(set, None, Pick::Subtitle(Some(1))).unwrap();
         assert_eq!((on.audio_sid, on.subtitle_sid), (102, 202), "the audio half is kept, not erased");
         assert!(on.audio_memo.is_none() && on.subtitle_memo.is_some());
@@ -700,7 +736,7 @@ mod tests {
     #[test]
     fn an_audio_pick_changes_only_the_audio_and_a_drill_in_picks_nothing() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, expected: None };
         let sel = select(set, None, Pick::Audio(0)).unwrap();
         assert_eq!((sel.audio_sid, sel.subtitle_sid), (101, 0));
         assert!(sel.audio_memo.is_some() && sel.subtitle_memo.is_none());
@@ -751,6 +787,27 @@ mod tests {
         assert_eq!(p.step(Event::Back), Out::Dismiss, "at the root BACK leaves the panel");
     }
 
+    /// **This fork: the panel checks what a start would play.** The server selected French and no subtitle;
+    /// the reading (the account's English, its English subtitle) moves both checks, a pick of another file's
+    /// reading moves nothing, and choosing the server's French back is a real pick: it writes the audio
+    /// memory, which the old diff against the server's selection never did.
+    #[test]
+    fn the_checks_follow_what_a_start_would_play_and_picking_the_servers_track_counts() {
+        let mut p = picker();
+        assert_eq!(p.now(), Chosen { audio: 1, sub: None }, "before the reading: the server's selection");
+        let other = plx_data::metadata::ExpectedTracks { part_id: 1, audio_sid: 101, sub_sid: 201 };
+        assert!(!p.set_expected(Some(other)), "another file's reading");
+        let reading = plx_data::metadata::ExpectedTracks { part_id: 9001, audio_sid: 101, sub_sid: 201 };
+        assert!(p.set_expected(Some(reading)));
+        assert_eq!(p.now(), Chosen { audio: 0, sub: Some(0) }, "English with English subtitles, as a start plays");
+        assert!(!p.set_expected(Some(reading)), "the same reading again changes nothing");
+        ok(&mut p, PickRow::OpenAudio);
+        let Some(french) = ok(&mut p, PickRow::Audio(1)) else { panic!("an audio row picks") };
+        assert_eq!(french.audio_sid, 102);
+        assert!(french.audio_memo.is_some(), "the server's own track, picked, is remembered");
+        assert_eq!(p.now(), Chosen { audio: 1, sub: Some(0) }, "the pick wins over the reading");
+    }
+
     /// A pick carries its choice forward: the page is rebuilt checking it, the next pick is diffed
     /// against it (a pick back to the original writes no memory of the half it did not change), and
     /// the root reads it after the pop.
@@ -790,7 +847,7 @@ mod tests {
     #[test]
     fn a_pick_seeds_the_rows_over_the_servers_flags() {
         let (audio, subs) = item();
-        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs };
+        let set = TrackSet { part_id: 9, audio: &audio, subs: &subs, expected: None };
         let pick = PreplayPick { part_id: 9, audio_sid: 101, sub: SubPick::Track(202) };
         assert_eq!(chosen(set, Some(&pick)), Chosen { audio: 0, sub: Some(1) });
         let other_file = PreplayPick { part_id: 8, audio_sid: 101, sub: SubPick::Track(202) };

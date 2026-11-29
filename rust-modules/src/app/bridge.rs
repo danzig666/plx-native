@@ -213,6 +213,9 @@ pub(crate) struct AppViews<'a> {
     /// **The fork's self-updater as this frame's publication** (`app::update`): Settings › Software
     /// update and the root's row read it, and ask nothing.
     pub(crate) update: &'a plx_screens::registry::UpdateStatus,
+    /// **What a start of an item would play** (this fork, `app::expect`): the Audio & Subtitles
+    /// panel's checks read it.
+    pub(crate) expected: &'a super::expect::TrackExpect,
     /// **The Unix second of this frame's clock reading**, published with `wall` but present without the zone
     /// offset `wall` needs (the guide's schedule is UTC: what Live TV lays a board against). `None` where there is no reading.
     pub(crate) instant: Option<i64>,
@@ -238,7 +241,7 @@ impl Bridge<'_> {
             search: self.retained.search.view(), metadata: self.stores.metadata_view(),
             person: self.stores.person_view(), collection: self.stores.collection_view(), livetv: self.stores.livetv_view(), subtitle_search: self.stores.subtitle_search_view(), session,
             transport_paused: self.retained.transport_paused,
-            today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), beneath: None }
+            today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), expected: &self.retained.expected, beneath: None }
     }
 }
 
@@ -386,6 +389,9 @@ impl plx_screens::registry::MetadataLike for AppHost {
     fn metadata<'a>(cx: &Cx<'a, Self>) -> plx_data::metadata::MetadataView<'a> { cx.views.metadata }
     fn subtitle_search<'a>(cx: &Cx<'a, Self>) -> Option<plx_data::subsearch::SubSearchView<'a>> {
         Some(cx.views.subtitle_search)
+    }
+    fn expected_tracks(cx: &Cx<'_, Self>, sid: plx_plex::plex::ServerId, rk: &str) -> Option<plx_data::metadata::ExpectedTracks> {
+        cx.views.expected.get(sid, rk)
     }
 }
 
@@ -702,6 +708,8 @@ pub(crate) struct BridgeRetained {
     clock: Option<super::clock::Reading>,
     /// The fork's self-updater (`app::update`): Settings › Software update reads and drives it.
     updater: super::update::Updater,
+    /// What a start of an item would play (`app::expect`): the Audio & Subtitles panel reads it.
+    expected: super::expect::TrackExpect,
     /// **Is the hardware video plane bound?** `Player::video_plane_bound`, published here by the
     /// loop on its edges — the rig's own copy of the one bit, for the privileged call at draw
     /// entry (`clear_opaque_region`), which the `Rig` trait gives no argument.
@@ -880,7 +888,7 @@ impl BridgeRetained {
             section_hubs: self.section_hubs.view(), search: self.search.view(),
             metadata: stores.metadata_view(), person: stores.person_view(), collection: stores.collection_view(),
             subtitle_search: stores.subtitle_search_view(), livetv: stores.livetv_view(), session: &self.playback,
-            transport_paused: self.transport_paused, today: self.today, wall: self.wall(), instant: self.instant(), update: self.updater.view(), beneath: None }
+            transport_paused: self.transport_paused, today: self.today, wall: self.wall(), instant: self.instant(), update: self.updater.view(), expected: &self.expected, beneath: None }
     }
 
     /// A Bridge booted from a controlled Home. It always runs the `Live` store runner, whatever
@@ -1094,6 +1102,7 @@ impl BridgeRetained {
             today: None,
             clock: None,
             updater: super::update::Updater::for_run(live_screen_inputs),
+            expected: super::expect::TrackExpect::for_run(live_screen_inputs),
             video_plane: false,
             measure: plx_ui::rec::Measurements::Live(measure),
             hubs: reads.hubs,
@@ -1484,6 +1493,7 @@ impl Bridge<'_> {
     /// frame's views (`AppViews::update`).
     pub(crate) fn update_tick(&mut self) {
         self.retained.updater.tick();
+        self.retained.expected.tick();
     }
 
     /// Begin the player-HUD store with the compiled classic as what draws until a package lands, and read
@@ -3140,7 +3150,7 @@ impl Bridge<'_> {
                 hubs: self.retained.hubs.view(), listing: self.retained.listing.view(), directory: self.retained.directory.view(),
                 section_hubs: self.retained.section_hubs.view(), search: self.retained.search.view(), metadata: self.stores.metadata_view(), person: self.stores.person_view(), collection: self.stores.collection_view(), livetv: self.stores.livetv_view(), subtitle_search: self.stores.subtitle_search_view(), session: &self.retained.playback,
                 transport_paused: self.retained.transport_paused,
-                today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), beneath: None,
+                today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), expected: &self.retained.expected, beneath: None,
             }, &self.retained.measure);
             let handled = self.session.step(event, &cx, fx);
             // #132: the owner logs nothing, and the Profiles screen cannot see a read-out that
@@ -3537,7 +3547,7 @@ impl Rig<AppHost> for Bridge<'_> {
                 directory: self.retained.directory.view(),
                 section_hubs: self.retained.section_hubs.view(), search: self.retained.search.view(), metadata: self.stores.metadata_view(), person: self.stores.person_view(), collection: self.stores.collection_view(), livetv: self.stores.livetv_view(), subtitle_search: self.stores.subtitle_search_view(), session: &self.retained.playback,
                 transport_paused: self.retained.transport_paused,
-                today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), beneath: None,
+                today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), update: self.retained.updater.view(), expected: &self.retained.expected, beneath: None,
             },
             measure: &self.retained.measure,
         }
@@ -3703,6 +3713,13 @@ impl Bridge<'_> {
                 self.retained.updater.command(command);
                 let status = self.retained.updater.view().clone();
                 out.push(Fx::Deliver(from, Delivery::Screen(ScreenEvent::App(AppMsg::Update(status)))));
+            }
+            // Answered on the ordered lane with what is known now; the worker's reading reaches the
+            // panel with a later frame's views (`AppViews::expected`).
+            InlineAppFx::ExpectTracks(tracks) => {
+                self.retained.expected.ask(&tracks);
+                let known = self.retained.expected.get(tracks.sid, &tracks.rk);
+                out.push(Fx::Deliver(from, Delivery::Screen(ScreenEvent::App(AppMsg::TracksExpected(known)))));
             }
             InlineAppFx::PacketProbe(command) => {
                 let status = plx_os::tv::packet_probe::command(command);
