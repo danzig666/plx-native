@@ -1128,7 +1128,7 @@ impl FormId for RootId {
             RootId::UnderPosters => 11,
             RootId::LibraryOrder => 13,
             RootId::Diagnostics => 12,
-            RootId::SoftwareUpdate => 13,
+            RootId::SoftwareUpdate => 14,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })

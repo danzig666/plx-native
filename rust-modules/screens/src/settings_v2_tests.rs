@@ -63,7 +63,7 @@ fn the_signed_out_root_drops_every_signed_in_row() {
 /// says the row heights or the section break moved. It is a pin of our geometry, not a number
 /// read off the board.
 // 244 on the board; upstream's Library order row and this fork's Software update row add 60 px each.
-const ALL_ROWS_SCROLL: f32 = 304.0;
+const ALL_ROWS_SCROLL: f32 = 364.0;
 const ALL_ROWS_SCROLL_TOLERANCE: f32 = 6.0;
 
 /// Sv2s-R2: every conditional row at once is the board's longest root, and it scrolls.

@@ -212,7 +212,7 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudAbout(..) => 119,
             SettingsPage::HudPreview(..) => 120,
             SettingsPage::Diagnostics => 121,
-            SettingsPage::SoftwareUpdate => 122,
+            SettingsPage::SoftwareUpdate => 123,
         })
     }
     fn title(&self) -> Option<&str> {
