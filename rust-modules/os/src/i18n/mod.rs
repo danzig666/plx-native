@@ -228,7 +228,7 @@ impl LocaleContext {
     }
     /// Day and month with no year, for release captions: "12 Mar" / "12 March" in English,
     /// "12 de marzo" in Spanish, "12 mars" / "12 janv." in French, "12 marzo" in Italian,
-    /// "12 de março" in European Portuguese, "12. März" in German, "március 12." in Hungarian, "12 mrt" / "12 maart" in Dutch, and in Polish, Belarusian and Russian the genitive
+    /// "12 de março" in European Portuguese, "12. März" in German, "március 12." in Hungarian, "12 mrt" / "12 maart" in Dutch, "12 mar" / "12 mars" in Albanian, and in Polish, Belarusian and Russian the genitive
     /// after the day ("12 marca", "12 сакавіка", "12 марта") with the abbreviated form for medium. Hand-written tables, not
     /// ICU month data, so no name data is compiled in for the shipped languages. The year is
     /// unknown, so 29 February is a valid day; a day the calendar lacks returns `None`.
@@ -264,7 +264,7 @@ fn standalone_abbreviated(language: Language) -> &'static [&'static str; 12] {
 }
 
 /// Month data shared by yearless captions and full sort dates. Keep the ICU pattern/number
-/// formatter, but do not link its all-locale Gregorian month-name database for these twelve tables.
+/// formatter, but do not link its all-locale Gregorian month-name database for the shipped languages.
 fn month_names(language: Language, width: MonthWidth) -> (&'static [&'static str; 12], &'static str) {
     match (language, width) {
         (Language::En | Language::Pseudo, MonthWidth::Medium) => (&EN_MEDIUM, " "),
@@ -293,6 +293,8 @@ fn month_names(language: Language, width: MonthWidth) -> (&'static [&'static str
         (Language::Nl, MonthWidth::Long) => (&NL_LONG, " "),
         (Language::Hr, MonthWidth::Medium) => (&HR_MEDIUM, ". "),
         (Language::Hr, MonthWidth::Long) => (&HR_GENITIVE, ". "),
+        (Language::Sq, MonthWidth::Medium) => (&SQ_MEDIUM, " "),
+        (Language::Sq, MonthWidth::Long) => (&SQ_LONG, " "),
     }
 }
 
@@ -519,6 +521,35 @@ const NL_LONG: [&str; 12] = [
     "januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september",
     "oktober", "november", "december",
 ];
+
+/// CLDR `sq` format months: lower case, abbreviated without dots ("12 mar", "12 mars").
+const SQ_MEDIUM: [&str; 12] =
+    ["jan", "shk", "mar", "pri", "maj", "qer", "korr", "gush", "sht", "tet", "nën", "dhj"];
+const SQ_LONG: [&str; 12] = [
+    "janar", "shkurt", "mars", "prill", "maj", "qershor", "korrik", "gusht", "shtator", "tetor",
+    "nëntor", "dhjetor",
+];
+
+/// **The word for a place in a list** (`place` counts from 1: first, second, ... tenth), from the
+/// catalog's `ordinal.*` keys, so each language writes its own positional forms. Past tenth the
+/// catalog's `ordinal.other` ("number 11") states the figure instead: a language that has an
+/// ordinal suffix for every number is a different mechanism, and none of the shipped ones needs it
+/// for the short lists this serves (a favourite library's place on Home). Zero reads as the first.
+pub fn ordinal(place: usize) -> String {
+    match place.max(1) {
+        1 => msg::ordinal_first().to_string(),
+        2 => msg::ordinal_second().to_string(),
+        3 => msg::ordinal_third().to_string(),
+        4 => msg::ordinal_fourth().to_string(),
+        5 => msg::ordinal_fifth().to_string(),
+        6 => msg::ordinal_sixth().to_string(),
+        7 => msg::ordinal_seventh().to_string(),
+        8 => msg::ordinal_eighth().to_string(),
+        9 => msg::ordinal_ninth().to_string(),
+        10 => msg::ordinal_tenth().to_string(),
+        n => msg::ordinal_other(i64::try_from(n).unwrap_or(i64::MAX)),
+    }
+}
 /// Reject control bytes and invalid tags before they can become HTTP headers. POSIX suffixes
 /// are only used at this input boundary; callers retain canonical BCP-47 tags.
 pub fn normalize(s: &str) -> Option<String> {
@@ -756,19 +787,6 @@ mod catalog_tests;
 #[cfg(test)]
 mod tests;
 
-/// **Today's calendar date in the operating system's timezone** — the ONE wall-clock read for
-/// calendar display, here in the os layer and never in a machine (`screens/`, `ui/`,
-/// `data/src/stores`). It reads `SystemTime::now`, so a machine that called it would be reading the
-/// clock, and the `wall` gate does not cover it: that pattern (`Instant::now`, `SystemTime::now`,
-/// `.elapsed()`) names the raw reads and is not run over this crate, so a call to THIS function from
-/// a machine passes it. Its one caller is the application's clock door (`app::clock::today`), which
-/// the loop calls once per frame (the door reads this at most once a minute) and publishes the
-/// date to the screens as an input, the way a frame's time arrives on a `Tick`.
-pub fn local_calendar_today() -> Option<[i32; 3]> {
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    local_calendar_date(i64::try_from(seconds).ok()?)
-}
-
 /// The current Unix wall-clock timestamp for the application's playback clock. Only
 /// app::clock::unix_ms should call this; machines and screens receive time as frame data.
 pub fn unix_timestamp_ms() -> Option<i64> {
@@ -786,17 +804,21 @@ pub fn local_calendar_date(seconds: i64) -> Option<[i32; 3]> {
     civil_date_of(libc::time_t::try_from(seconds).ok()?)
 }
 
-/// The local wall-clock hour and minute for a Unix timestamp, using the operating system's
-/// timezone rules (including daylight-saving transitions). A value outside this television's
-/// `time_t` range, or a timestamp the C library cannot convert, remains unknown.
-pub fn local_clock_time(seconds: i64) -> Option<[i32; 2]> {
+/// The operating system's UTC offset at a Unix timestamp, in seconds east of UTC (daylight saving
+/// included), as the C library's own conversion reports it (`tm_gmtoff` of `localtime_r`, present
+/// in the television's glibc and the libc crate's `tm` for it). The ONE answer to "what zone is
+/// this", so no caller derives it from two faces of the clock. A timestamp outside this
+/// television's `time_t` range, one the C library cannot convert, or one at or before the epoch
+/// remains unknown, like [`local_calendar_date`]. Like it, this is the os layer's
+/// read of the zone: the application's clock door is its caller and publishes the answer.
+pub fn local_utc_offset(seconds: i64) -> Option<i32> {
     if seconds <= 0 { return None; }
     let stamp = libc::time_t::try_from(seconds).ok()?;
     let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: both pointers are valid for localtime_r; the result is read only on success.
     if unsafe { libc::localtime_r(&stamp, out.as_mut_ptr()) }.is_null() { return None; }
     let local = unsafe { out.assume_init() };
-    Some([local.tm_hour, local.tm_min])
+    i32::try_from(local.tm_gmtoff).ok()
 }
 
 /// The civil date `stamp` falls on in the operating system's timezone, for any `time_t` (a stamp

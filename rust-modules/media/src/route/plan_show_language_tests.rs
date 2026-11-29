@@ -133,3 +133,21 @@ fn a_show_language_alone_or_one_with_no_track_changes_nothing() {
     let no_track = pick_subtitle(&item, &show_subs(Some("de-DE"), 2), SubtitleLangPrefs::default(), "hun", None, None);
     assert_eq!((no_track.pick, no_track.source), (Some((2, 1)), SubPickSource::Server));
 }
+
+/// A subtitle the viewer picked before playback (Detail's Audio & Subtitles, `SubPick::Track`) is the
+/// viewer's own word for this start and outranks the show, like a pick during playback.
+#[test]
+fn a_pre_play_subtitle_pick_beats_the_show() {
+    let mut item = episode(vec![text_sub(1, "hun"), server_selected(text_sub(2, "eng"))]);
+    item.sub_choice = plx_data::metadata::SubPick::Track(2);
+    let picked = pick_subtitle(&item, &show_subs(Some("hu-HU"), 2), SubtitleLangPrefs::default(), "hun", None, None);
+    assert_eq!(picked.pick, Some((2, 1)));
+    assert_ne!(picked.source, SubPickSource::Show);
+}
+
+/// An audio track picked before playback arrives as the session pick and outranks the show.
+#[test]
+fn a_pre_play_audio_pick_beats_the_show() {
+    let tracks = [audio(1, "hun", false, true), audio(2, "eng", true, false)];
+    assert_eq!(audio_intents(&tracks, hungarian_show(), 2)[0], AudioIntent::Selection(1));
+}
