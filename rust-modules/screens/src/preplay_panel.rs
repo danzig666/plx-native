@@ -450,7 +450,8 @@ pub(crate) mod tests {
         let mut p = panel();
         let elem = |row: PickRow| plx_ui::form::FormId::key(&row).0;
         let fx = drive(&mut p, |p, fx| press(p, ScreenEvent::Activate(elem(PickRow::OpenSubtitles)), fx));
-        assert!(fx.is_empty(), "a drill-in picks nothing");
+        // (the one effect is this fork's ask of what a start would play, `a_page_panel_asks_once_...`)
+        assert!(fx.iter().all(|f| matches!(f, Fx::App(AppFx::ExpectTracks(_)))), "a drill-in picks nothing");
         assert_eq!(p.picker().depth(), 1);
         let fx = drive(&mut p, |p, fx| press(p, ScreenEvent::Activate(elem(PickRow::SubOff)), fx));
         let patched = fx.iter().any(|f| {
@@ -500,7 +501,8 @@ pub(crate) mod tests {
             let mut present = plx_machine::present::Present::new();
             let mut fx: Effects<'_, HostFixture> = Effects::new(&mut out, MachineId::Instance(InstanceId(4)), &mut present);
             let handled = Machine::<HostFixture>::step(p, &ev, c, &mut fx);
-            (handled, out.len())
+            // this fork's one-time ask of what a start would play is not a key's effect
+            (handled, out.iter().filter(|e| !matches!(e.fx, Fx::App(AppFx::ExpectTracks(_)))).count())
         };
         assert_eq!(send(&mut p, key(Key::Left, Edge::Down), &focus_on(PickRow::OpenAudio)), (Handled::Yes, 0), "LEFT at the root is inert");
         assert_eq!(p.picker().depth(), 0);
