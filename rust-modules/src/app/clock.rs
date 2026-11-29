@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn a_replay_draws_no_corner_clock() {
         super::set_replay(4242);
-        assert_eq!(super::wall(), None, "a recording has no wall clock, so the corner clock draws nothing");
+        assert_eq!(read_wall(), None, "a recording has no wall clock, so the corner clock draws nothing");
         super::REPLAY.with(|c| c.set(None));
     }
 
