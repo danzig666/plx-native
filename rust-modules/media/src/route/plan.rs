@@ -3739,7 +3739,10 @@ enum StandIn {
 /// Order: this playback's own pick (the session pick) > what the profile REMEMBERED for the show
 /// ([`AudioLangPrefs::remembered`], a deliberate pick on an earlier episode) > a PMS per-part
 /// selection > the Plex language preferences in [`AudioLangPrefs`] order (a
-/// preference with no track in it is left out) > the file's default. A path that cannot carry an
+/// preference with no track in it is left out) > the file's default. **In this fork a show's own
+/// language that the file carries comes right after the session pick** (a remembered or selected
+/// track in that language just before it), ahead of a remembered pick and PMS's selection in any
+/// other language. A path that cannot carry an
 /// entry moves on to the NEXT one — a French DTS pick with no direct-playable French sibling
 /// falls to the show's language before the file's default, not straight to the default.
 ///
@@ -3761,14 +3764,35 @@ fn audio_intents<'a>(
         .then(|| tracks.iter().position(|s| s.id == session_pick))
         .flatten()
         .map(AudioIntent::Selection);
-    let remembered = prefs.remembered.filter(|&i| i < tracks.len()).map(AudioIntent::Selection);
-    let selection = tracks.iter().position(|s| s.selected && !s.default)
-        .map(AudioIntent::Selection);
+    let remembered = prefs.remembered.filter(|&i| i < tracks.len());
+    let selection = tracks.iter().position(|s| s.selected && !s.default);
     let langs = prefs
         .in_order()
         .filter(|l| tracks.iter().any(|s| lang_matches(l, &s.lang_code)))
         .map(AudioIntent::Language);
-    session.into_iter().chain(remembered).chain(selection).chain(langs)
+    // **This fork: a show's own language wins** over a remembered pick and PMS's selection (which
+    // PMS fills from the ACCOUNT's language, so an English account opened every show set to
+    // Hungarian in English). A remembered or selected track IN the show's language is the more
+    // specific answer and keeps its place ahead of the bare language; only this playback's own
+    // pick outranks the show. A show language the file has no track in changes nothing.
+    let show = prefs.show.map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "-1" && tracks.iter().any(|s| lang_matches(l, &s.lang_code)));
+    if let Some(show) = show {
+        let in_show = |i: &usize| lang_matches(show, &tracks[*i].lang_code);
+        let specific = remembered.filter(in_show).into_iter().chain(selection.filter(in_show));
+        let others = remembered.filter(|i| !in_show(i)).into_iter().chain(selection.filter(|i| !in_show(i)));
+        return session.into_iter()
+            .chain(specific.map(AudioIntent::Selection))
+            .chain(std::iter::once(AudioIntent::Language(show)))
+            .chain(others.map(AudioIntent::Selection))
+            .chain(langs.filter(|l| *l != AudioIntent::Language(show)))
+            .chain(std::iter::once(AudioIntent::FileDefault))
+            .collect();
+    }
+    session.into_iter()
+        .chain(remembered.map(AudioIntent::Selection))
+        .chain(selection.map(AudioIntent::Selection))
+        .chain(langs)
         .chain(std::iter::once(AudioIntent::FileDefault)).collect()
 }
 
@@ -4288,6 +4312,14 @@ fn pick_dp_subtitle_account(
     if !want {
         return None;
     }
+    subtitle_in_language(subs, lang, account)
+}
+
+/// The embedded, renderable subtitle in `lang` the account's forced rule prefers, `None` when the
+/// file has none: the track search [`pick_dp_subtitle_account`] and [`show_subtitle`] share.
+fn subtitle_in_language(
+    subs: &[plx_data::metadata::Stream], lang: &str, account: SubtitleLangPrefs<'_>,
+) -> Option<(i64, i32)> {
     let embedded = |i: usize| {
         let ord = plx_data::metadata::sub_render_ordinal(subs, i);
         (ord >= 0 && subs[i].id > 0).then_some((subs[i].id, ord))
@@ -4312,6 +4344,36 @@ fn pick_dp_subtitle_account(
             })
             .find_map(embedded)
     })
+}
+
+/// **This fork: what a show's own subtitle settings decide**, ahead of a remembered pick and PMS's
+/// embedded selection. `Some(track)` or `Some(None)` (Off) when the show has the say; `None` when it
+/// has none and the rest of the ladder decides:
+///   - the show's OWN mode (`subtitle_mode` 0, 1 or 2) decides on or off; on, its language (else the
+///     account's) is shown when the file has a track in it, and otherwise the ladder decides;
+///   - a show that sets only a language (mode -1, the account's) has the say only when the
+///     account's mode wants a subtitle and the file has one in that language.
+fn show_subtitle(
+    subs: &[plx_data::metadata::Stream], prefs: &plx_plex::plex::ShowLangPrefs,
+    account: SubtitleLangPrefs<'_>, audio_lang: &str,
+) -> Option<Option<(i64, i32)>> {
+    let own_mode = prefs.subtitle_mode != -1;
+    if !own_mode && prefs.subtitle.is_none() {
+        return None;
+    }
+    let mode = if own_mode { i64::from(prefs.subtitle_mode) } else { account.mode };
+    let lang = prefs.subtitle.as_deref().or(account.language);
+    let want = |lang: &str| match mode {
+        2 => true,
+        1 => !audio_lang.is_empty() && !lang_matches(lang, audio_lang),
+        _ => false,
+    };
+    match lang {
+        Some(lang) if want(lang) => subtitle_in_language(subs, lang, account).map(Some),
+        // The show's own mode says no subtitle (manually selected, or audio already in the language).
+        Some(_) | None if own_mode && mode != 2 => Some(None),
+        _ => None,
+    }
 }
 
 /// Which rung of the subtitle ladder decided what is on screen ([`pick_subtitle`]).
@@ -4356,6 +4418,9 @@ pub(super) struct SubDecision {
 ///   4-7. PMS's embedded selection, the show's settings, the account's, else Off
 ///      ([`pick_dp_subtitle_account`]).
 ///
+/// **In this fork the show's own settings come between rungs 2 and 3** ([`show_subtitle`]): they
+/// outrank a remembered pick and PMS's embedded selection whenever they have the say.
+///
 /// PURE, and the one subtitle decision of a resolve: the MDE handshake, the Original candidate and
 /// the direct-play plan all read this answer.
 pub(super) fn pick_subtitle(
@@ -4369,6 +4434,13 @@ pub(super) fn pick_subtitle(
             .position(|s| s.id == id && !s.external && embedded_subtitle_renderable(&s.codec))
             .and_then(|i| (id > 0).then_some((id, plx_data::metadata::sub_render_ordinal(subs, i))));
         return SubDecision { pick, source: SubPickSource::Override, miss: None };
+    }
+    // A server-selected sidecar the app draws itself still outranks the show (the landing restores
+    // it whatever this returns); otherwise the show's own settings come next.
+    if plx_data::metadata::server_selected_sidecar(item).is_none() {
+        if let Some(pick) = show_subtitle(subs, prefs, account, audio_lang) {
+            return SubDecision { pick, source: SubPickSource::Show, miss: None };
+        }
     }
     let mut miss = None;
     if let Some(memo) = consulted_memory(item, override_id, memory) {
@@ -4869,6 +4941,10 @@ mod track_selection_tests;
 #[cfg(test)]
 #[path = "plan_track_memory_tests.rs"]
 mod track_memory_tests;
+
+#[cfg(test)]
+#[path = "plan_show_language_tests.rs"]
+mod show_language_tests;
 
 #[cfg(test)]
 #[path = "plan_dolby_vision_tests.rs"]

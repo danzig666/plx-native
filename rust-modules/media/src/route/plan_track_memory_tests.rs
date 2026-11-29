@@ -321,12 +321,12 @@ fn audio(id: i64, lang: &str, codec: &str, selected: bool, default: bool) -> Str
     Stream { selected, ..trk(id, codec, lang, default) }
 }
 
-/// Audio rung 2 sits right after this playback's own pick and above PMS's selection, the show's
-/// language and the account's.
+/// Audio rung 2 sits right after this playback's own pick and above PMS's selection and the
+/// account's language. (In this fork a show's own language outranks it: `show_language_tests`.)
 #[test]
 fn a_remembered_audio_track_outranks_pms_and_the_language_rules() {
     let tracks = [audio(1, "eng", "eac3", false, true), audio(2, "jpn", "eac3", false, false), audio(3, "fra", "eac3", true, false)];
-    let prefs = AudioLangPrefs { remembered: Some(1), ..AudioLangPrefs::new(Some("fr"), Some("fr")) };
+    let prefs = AudioLangPrefs { remembered: Some(1), ..AudioLangPrefs::new(None, Some("fr")) };
     assert_eq!(
         audio_intents(&tracks, prefs, 0)[..2],
         [AudioIntent::Selection(1), AudioIntent::Selection(2)],
@@ -338,7 +338,7 @@ fn a_remembered_audio_track_outranks_pms_and_the_language_rules() {
         AudioIntent::Selection(2),
         "this playback's own pick is still first",
     );
-    let unremembered = AudioLangPrefs::new(Some("fr"), Some("fr"));
+    let unremembered = AudioLangPrefs::new(None, Some("fr"));
     assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "eac3", unremembered), Some((2, "eac3".into(), 3)), "control: PMS's selection plays");
 }
 

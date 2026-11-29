@@ -111,13 +111,15 @@ fn account_audio_language_diagnostic_covers_every_outcome() {
     );
 }
 
-/// PMS account auto-picks and manual picks are indistinguishable, so both outrank the show.
+/// This fork: the show's own language outranks a PMS non-default selection (which PMS fills from
+/// the account's language, so it cannot be told from a deliberate pick). Upstream ranks it the
+/// other way round.
 #[test]
-fn pms_nondefault_selection_outranks_the_show_language() {
+fn the_show_language_outranks_a_pms_nondefault_selection() {
     let tracks = [trk(1, "ac3", "hun", true),
         server_selected(trk(2, "ac3", "eng", false))];
     let prefs = AudioLangPrefs::new(Some("hu-HU"), None);
-    assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", prefs), Some((1, "ac3".into(), 2)));
+    assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", prefs), Some((0, "ac3".into(), 1)));
 }
 
 #[test]
@@ -571,9 +573,9 @@ fn a_shows_preferred_audio_language_is_honoured() {
     // a preferred track that cannot direct-play does not force a transcode
     let tracks = [trk(1, "ac3", "eng", true), trk(2, "dca", "hun", false)];
     assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", AudioLangPrefs::new(Some("hu-HU"), None)), Some((0, "ac3".into(), 1)));
-    // a DIFFERENT track chosen for this episode elsewhere still outranks the show's default
+    // this fork: a track PMS selected in another language does not outrank the show's language
     let tracks = [trk(1, "ac3", "hun", true), server_selected(trk(2, "ac3", "eng", false))];
-    assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", AudioLangPrefs::new(Some("hu-HU"), None)), Some((1, "ac3".into(), 2)));
+    assert_eq!(pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", AudioLangPrefs::new(Some("hu-HU"), None)), Some((0, "ac3".into(), 1)));
 }
 
 #[test]
@@ -651,15 +653,15 @@ fn transcode_show_preference_preserves_overrides_and_missing_language_fallback()
     // no track in the show's language: the direct-play pick (the Hungarian default), not English
     assert_eq!(encode_audio_id(false, 1, 0, &tracks, AudioLangPrefs::new(Some("fr-FR"), None)), 1);
     let tracks = [trk(1, "ac3", "hun", true), server_selected(trk(2, "dts", "eng", false))];
-    assert_eq!(encode_audio_id(false, 1, 0, &tracks, AudioLangPrefs::new(Some("hu-HU"), None)), 2);
+    assert_eq!(encode_audio_id(false, 1, 0, &tracks, AudioLangPrefs::new(Some("hu-HU"), None)), 1,
+        "this fork: the show's Hungarian over the English PMS selected");
 }
 
-/// **One precedence for every path.** A PMS selection the pipeline cannot decode (English DTS)
-/// still outranks the show's language: direct play carries it as the English AC3
-/// sibling, a re-encode names the DTS itself. The direct-play pick used to hand this case to the
-/// show's Hungarian while the re-encode named the DTS — two answers to one question.
+/// **One precedence for every path.** In this fork the show's language outranks a PMS selection
+/// (here an English DTS the pipeline cannot decode) on direct play, a remux and a re-encode alike:
+/// one answer to one question.
 #[test]
-fn a_real_pick_outranks_the_show_language_on_every_path() {
+fn the_show_language_outranks_a_pms_selection_on_every_path() {
     let prefs = AudioLangPrefs::new(Some("hu-HU"), None);
     let tracks = [
         trk(1, "ac3", "hun", true),
@@ -667,16 +669,16 @@ fn a_real_pick_outranks_the_show_language_on_every_path() {
         trk(3, "ac3", "eng", false),
     ];
     let (_, _, dp) = pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", prefs).unwrap();
-    assert_eq!(dp, 3, "direct play: the English AC3 beside the picked DTS");
-    assert_eq!(encode_audio_id(false, dp, 0, &tracks, prefs), 2, "re-encode: the picked DTS");
-    assert_eq!(encode_audio_id(true, dp, 0, &tracks, prefs), 3, "remux copies the sibling");
+    assert_eq!(dp, 1, "direct play: the show's Hungarian");
+    assert_eq!(encode_audio_id(false, dp, 0, &tracks, prefs), 1, "re-encode: the same");
+    assert_eq!(encode_audio_id(true, dp, 0, &tracks, prefs), 1, "remux: the same");
 }
 
-/// A pick direct play cannot carry hands over to the NEXT entry in the ranking, not straight to
-/// the file's default: French DTS picked, no playable French track, show set to Hungarian →
-/// direct play and remux take the Hungarian AC3; a re-encode still encodes the French pick.
+/// A French DTS PMS selected, no playable French track, show set to Hungarian: in this fork the
+/// show's Hungarian is the first intent on every path (upstream let a re-encode encode the French
+/// pick), and the file's Russian default never plays.
 #[test]
-fn an_uncarriable_pick_falls_to_the_show_language_before_the_default() {
+fn the_show_language_is_carried_before_an_uncarriable_selection_and_the_default() {
     let prefs = AudioLangPrefs::new(Some("hu-HU"), None);
     let tracks = [
         trk(1, "ac3", "rus", true),
@@ -686,7 +688,7 @@ fn an_uncarriable_pick_falls_to_the_show_language_before_the_default() {
     let (_, _, dp) = pick_dp_audio_pref(&plx_os::devcaps::caps(), &tracks, "ac3", prefs).unwrap();
     assert_eq!(dp, 3, "direct play: the show's Hungarian, not the Russian default");
     assert_eq!(encode_audio_id(true, dp, 0, &tracks, prefs), 3, "remux copies it");
-    assert_eq!(encode_audio_id(false, dp, 0, &tracks, prefs), 2, "re-encode: the French pick");
+    assert_eq!(encode_audio_id(false, dp, 0, &tracks, prefs), 3, "re-encode: the show's Hungarian too");
 }
 
 /// A picked stream and its sibling may spell one language two ways (`fre` / `fra`); the
