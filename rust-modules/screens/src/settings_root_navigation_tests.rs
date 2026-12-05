@@ -704,7 +704,7 @@ fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
         trace: plx_os::playback_trace::Status::Off,
         update_value: String::new(),
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, resolution: UiResolution::Auto, resolution_offered: true,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: true,
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
@@ -880,7 +880,7 @@ fn a_rebuild_keeps_the_row_by_id_and_a_vanished_row_falls_to_its_neighbour() {
 
     for (from, lands) in [
         (RootId::AudioSubtitles, RootId::Language),
-        (RootId::TrailerAutoplay, RootId::Privacy),
+        (RootId::DetailAutoplay, RootId::Privacy),
         (RootId::Favourites, RootId::Playback),
         (RootId::About, RootId::About),
     ] {

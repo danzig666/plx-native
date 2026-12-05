@@ -448,7 +448,7 @@ something.
     still rolls back to the retained HLS. A trial that is `Starting` or `AwaitingFrame` is refused.
 - **A starved direct-play (progressive) stream at Quality=Original is HELD and reads Buffering, like
   a starved HLS one** (`feed_pump::maybe_begin_rebuffer`; the pump passes the Feed a
-  `HoldRoute` built from `route::is_segmented_hls`, `is_preview` and `is_progressive_original`).
+  `HoldRoute` built from `route::uses_hls_transport`, `is_preview` and `is_progressive_original`).
   Direct play has no rungs and no segments, so nothing but the sink's late-frame drop used to
   answer a link that stopped delivering: on a link slower than the file the picture played in slow
   motion, and when the link recovered Starfish caught up at about 1.3x by dropping frames. The hold
@@ -530,8 +530,7 @@ something.
   DTS keeps the existing exception: it is dropped if the only listed decoder is `avdec_dca=0`),
   minus `devcaps::EXCLUSIONS` (rows per firmware codename, each carrying its
   evidence: the C1's `kisscurl-koli` limits Opus to stereo, and records that Vorbis is refused; a row
-  may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19, and
-  the C1's `kisscurl-koli`, webOS 6.5.3-47, whose row is read from the image and not observed), which
+  may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19), which
   takes no audio away and is not skipped by `nativeaudiowide`),
   minus the refusals this install learned. Auto's own stereo ceiling for Opus
   (`OPUS_AUTO_MAX_CHANNELS`) stays as it is; the rows add a ceiling Force Direct Play also holds
