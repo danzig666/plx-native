@@ -72,6 +72,8 @@ pub struct MediaContainer {
         deserialize_with = "de_i64"
     )]
     pub play_queue_selected_item_id: i64,
+    #[serde(rename = "playQueueVersion", default, deserialize_with = "de_i64")]
+    pub play_queue_version: i64,
     /// How many items the whole queue holds (the returned `Metadata[]` may be a window of it) —
     /// the resolve logs how many remain, derived from this and the offset below.
     #[serde(rename = "playQueueTotalCount", default, deserialize_with = "de_i64")]
@@ -373,6 +375,12 @@ pub struct MetadataImage {
     url: String,
 }
 
+#[derive(Deserialize, Default)]
+pub struct ExternalGuid {
+    #[serde(default, deserialize_with = "de_str")]
+    pub id: String,
+}
+
 /// The movie/show/season/episode item. Missing fields default (Plex omits optionals).
 #[derive(Deserialize, Default)]
 pub struct Metadata {
@@ -412,6 +420,8 @@ pub struct Metadata {
     /// Plex's own client matches these two, which is the behaviour "Also available" reproduces.
     #[serde(default, deserialize_with = "de_str")]
     pub guid: String,
+    #[serde(rename = "Guid", default, deserialize_with = "de_vec")]
+    pub guids: Vec<ExternalGuid>,
     #[serde(default)]
     pub title: String,
     /// PMS's edition label, kept separate from the title (e.g. Director's Cut).

@@ -146,7 +146,7 @@ fn is_settings(a: &AppArg) -> bool {
 }
 
 /// …and the first-run question, whatever stage it was rooted at.
-fn is_first_run_consent(a: &AppArg) -> bool {
+pub(crate) fn is_first_run_consent(a: &AppArg) -> bool {
     matches!(a, AppArg::FirstRunConsent(_))
 }
 
@@ -644,6 +644,7 @@ pub(crate) struct Bridge<'a> {
     pub(super) mounter: &'a mut AppMounter,
     pub(super) huds: &'a mut super::adapters::huds::HudDriver,
     pub(super) watch_party: &'a mut super::watch_party::WatchParty,
+    pub(super) companion: &'a mut super::adapters::companion::CompanionOwner,
     pub(super) retained: &'a mut BridgeRetained,
 }
 
@@ -963,7 +964,7 @@ impl BridgeRetained {
                 hubs, listing:plx_data::stores::browse::ListingSnapshot::empty(),
                 directory:Default::default(), section_hubs:plx_data::stores::browse::HubsSnapshot::empty(),
                 search:Default::default(),
-            }, stores, false);
+            }, stores, false, super::adapters::companion::CompanionOwner::disabled());
         retained.screen_inputs.runtime_policy = initial.runtime_policy.map(super::bootstrap::RuntimePolicy::inputs).unwrap_or_default();
         retained.screen_inputs.preferences = initial.ui_preferences.clone();
         // Frozen historical boots derive only their captured install language, never ambient state.
@@ -986,7 +987,8 @@ impl BridgeRetained {
         static TTF: plx_gfx::text::TtfMeasure = plx_gfx::text::TtfMeasure;
         Self::with_measure(&TTF, now_us, shell, init, super::adapters::session::SessionAdapter::live(mt),
             consent, super::adapters::consent::ConsentAdapter::live(),
-            super::adapters::stores::StoreRunner::live())
+            super::adapters::stores::StoreRunner::live(),
+            super::adapters::companion::CompanionOwner::live(plx_base::paths::flavour()))
     }
 
     /// The same bridge over a measure that needs no fonts — the ONLY constructor a host test may
@@ -1007,7 +1009,8 @@ impl BridgeRetained {
             plx_session::auth::SessionInit::captured(plx_plex::plex::session::Session::default()),
             super::adapters::session::SessionAdapter::fixture(), Default::default(),
             super::adapters::consent::ConsentAdapter::fixture(),
-            super::adapters::stores::StoreRunner::held());
+            super::adapters::stores::StoreRunner::held(),
+            super::adapters::companion::CompanionOwner::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         // Keep the test SessionMachine unseated; Search's initial household input, like
@@ -1020,7 +1023,8 @@ impl BridgeRetained {
         init: plx_session::auth::SessionInit, session_adapter: super::adapters::session::SessionAdapter,
         consent: plx_telemetry::telemetry::consent::Consent,
         consent_adapter: super::adapters::consent::ConsentAdapter,
-        store_runner: super::adapters::stores::StoreRunner) -> (super::runtime_owners::RuntimeOwners, Self) {
+        store_runner: super::adapters::stores::StoreRunner,
+        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
         let stores = plx_data::stores::Stores::default();
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
@@ -1036,7 +1040,7 @@ impl BridgeRetained {
             hubs: stores.hubs.snapshot(), listing: browse.listing,
             directory: browse.directory, section_hubs: browse.section_hubs,
             search: Default::default(),
-        }, stores, true);
+        }, stores, true, companion);
         super::adapters::stores::refill_client_keys(&mut retained.client_keys);
         retained.search = runtime.bridge(&mut retained).capture_search_publication();
         (runtime, retained)
@@ -1091,7 +1095,8 @@ impl BridgeRetained {
         reads: StorePublications) -> (super::runtime_owners::RuntimeOwners, Self) {
         let (runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, super::platform::Platform::HOST_TEST.shell, init,
             session_adapter, consent,
-            consent_adapter, super::adapters::stores::StoreRunner::held(), reads, Default::default(), true);
+            consent_adapter, super::adapters::stores::StoreRunner::held(), reads, Default::default(), true,
+            super::adapters::companion::CompanionOwner::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         (runtime, retained)
@@ -1102,9 +1107,10 @@ impl BridgeRetained {
         consent: plx_telemetry::telemetry::consent::Consent,
         consent_adapter: super::adapters::consent::ConsentAdapter,
         store_runner: super::adapters::stores::StoreRunner,
-        reads: StorePublications, stores: plx_data::stores::Stores, live_screen_inputs: bool) -> (super::runtime_owners::RuntimeOwners, Self) {
+        reads: StorePublications, stores: plx_data::stores::Stores, live_screen_inputs: bool,
+        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
         let mut runtime = super::runtime_owners::RuntimeOwners::new(
-            init, session_adapter, consent, consent_adapter, stores, store_runner);
+            init, session_adapter, consent, consent_adapter, stores, store_runner, companion);
         let mut retained = Self {
             session_cache_generation: plx_plex::plex::session::visible_generation(),
             plex_visual_inputs: Default::default(),
@@ -1871,6 +1877,7 @@ impl Bridge<'_> {
             deck_press: Some(plx_media::route::deck_press()),
             under_posters: Some(plx_media::route::under_posters()),
             instant_dpad_seeking: Some(plx_media::route::instant_dpad_seeking()),
+            remote_control: Some(plx_media::route::remote_control()),
             playback_quality: Some(plx_media::route::quality()),
             subtitle_size: Some(plx_media::route::subtitle_size()),
             subtitle_position: Some(plx_media::route::subtitle_position()),
@@ -3869,18 +3876,97 @@ impl Bridge<'_> {
         }
     }
 
-    pub(crate) fn watch_party_pump(&mut self, now: u32) {
+    pub(crate) fn watch_party_pump(
+        &mut self,
+        now: u32,
+        session: &mut plx_media::route::PlaybackSession,
+        adapter: &mut plx_media::player::adapter::PlayerAdapter,
+        in_player: bool,
+    ) {
         #[cfg(feature = "devtriggers")]
         crate::dev::watch_party_trigger(self.watch_party, now);
-        self.watch_party.pump(now);
+        self.watch_party.pump_with(now, &mut super::watch_party_player::LivePlayer { session, adapter, in_player });
         #[cfg(feature = "devtriggers")]
         crate::dev::watch_party_log(self.watch_party);
+    }
+
+    pub(crate) fn watch_party_background(&mut self, now: u32) {
+        self.watch_party.background(now);
+    }
+
+    pub(crate) fn watch_party_foreground(&mut self, now: u32) -> Option<i64> {
+        self.watch_party.foreground(now)
+    }
+
+    #[cfg(feature = "devtriggers")]
+    pub(crate) fn watch_party_take_watch(&mut self, now: u32) -> Option<(String, String, Option<i64>)> {
+        self.watch_party.take_watch(now)
+    }
+
+    pub(crate) fn watch_party_leave(&mut self, now: u32) {
+        self.watch_party.leave(now);
+    }
+
+    pub(crate) fn watch_party_seat(&self) -> super::watch_party::Seat {
+        self.watch_party.seat()
+    }
+
+    pub(crate) fn watch_party_takes_presses(&self) -> bool {
+        self.watch_party.takes_presses()
+    }
+
+    pub(crate) fn watch_party_route(&mut self, now: u32, press: super::watch_party::Press) -> bool {
+        self.watch_party.route(now, press)
     }
 
     pub(crate) fn watch_party_leave_for_exit(&mut self) {
         self.watch_party.leave_for_exit(super::clock::now, || {
             plx_shell_sdl::init::delay_ms(plx_machine::motion::report::IDLE_POLL_MS)
         });
+    }
+
+    pub(crate) fn companion_set_identity(&mut self, tick_ms: u32, identity: super::companion::CompanionIdentity) {
+        self.companion.set_identity(tick_ms, identity);
+    }
+
+    pub(crate) fn companion_pump(
+        &mut self,
+        tick_ms: u32,
+        remote_control_on: bool,
+        session_ready: bool,
+        foreground: bool,
+        timeline: Option<super::companion::TimelineState>,
+    ) -> super::adapters::companion::CompanionPumpOut {
+        self.companion
+            .pump(tick_ms, remote_control_on, session_ready, foreground, timeline)
+    }
+
+    pub(crate) fn companion_sync_policy(
+        &mut self,
+        tick_ms: u32,
+        remote_control_on: bool,
+        session_ready: bool,
+        foreground: bool,
+    ) -> bool {
+        self.companion
+            .sync_policy(tick_ms, remote_control_on, session_ready, foreground)
+    }
+
+    pub(crate) fn companion_deliver_readout(&mut self, tick_ms: u32, timeline: super::companion::TimelineState) {
+        self.companion.deliver_readout(tick_ms, timeline);
+    }
+
+    pub(crate) fn companion_start_pq_refresh(
+        &mut self,
+        sid: plx_plex::plex::ServerId,
+        pq_id: String,
+        center_item_id: i64,
+    ) {
+        self.companion.start_pq_refresh(sid, pq_id, center_item_id);
+    }
+
+    pub(crate) fn companion_shutdown(&mut self, tick_ms: u32) {
+        self.companion.shutdown(tick_ms);
     }
 
     pub(crate) fn media_delete_poll(&mut self) -> Option<(MachineId, plx_screens::registry::MediaDeleteRequest, plx_plex::plex::DeleteResult)> {
@@ -6688,8 +6774,7 @@ mod screen_input_publication_tests {
         assert_eq!(bridge.retained.screen_inputs.install_language, chosen);
         plx_base::devtrig::with_private_triggers(|| {
             let ps = plx_media::route::PlaybackSession::IDLE;
-            let path = plx_base::devtrig::path("failtest");
-            std::fs::write(&path, "policy").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "policy");
             let _step = plx_base::step::StepScope::enter();
             assert!(!bridge.publish_player_presentation(&ps), "controlled capture must perform no IO");
             assert_eq!(bridge.retained.screen_inputs.player_presentation, Default::default());
