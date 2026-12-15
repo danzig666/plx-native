@@ -44,6 +44,9 @@ use plx_os::tv::device::{Hardware, Info, NyxFile, Platform, WebosDetail};
 
 #[cfg(not(feature = "hosted-entry"))]
 pub mod jail_repair;
+/// The fork's self-updater asks Homebrew Channel to install, a community-only service: a store
+/// (hosted-entry) build has no Homebrew Channel and leaves it out.
+#[cfg(not(feature = "hosted-entry"))]
 pub mod hbc_install;
 pub mod caps;
 pub mod toast;
@@ -912,6 +915,8 @@ pub mod ls2 {
 
     /// [`Registration::stream`]'s reply sink: every message is appended to the heap queue the call
     /// was given, in the order the bus dispatches them on this registration's own context.
+    // Only the fork's Homebrew Channel install streams, and a store build has none (`hbc_install`).
+    #[cfg(not(feature = "hosted-entry"))]
     extern "C" fn on_stream(_h: *mut c_void, message: *mut c_void, context: *mut c_void) -> bool {
         if context.is_null() || message.is_null() {
             return true;
@@ -1223,6 +1228,7 @@ pub mod ls2 {
         /// Cancelling stops the delivery; whether it stops the callee's work is the callee's
         /// business. The reply queue is on the heap and is leaked if the cancel is refused, for
         /// the reason [`Self::call`]'s slot is (a late dispatch into freed memory).
+        #[cfg(not(feature = "hosted-entry"))]
         pub fn stream(
             &self,
             uri: &str,

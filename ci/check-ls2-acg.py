@@ -109,9 +109,13 @@ DEV_ONLY_METHODS: frozenset[str] = frozenset({
     "com.webos.applicationManager/getForegroundAppInfo",
 })
 
-COMMUNITY_ONLY_METHODS: frozenset[str] = frozenset({
-    "org.webosbrew.hbchannel.service/exec",
-})
+# Community-only Homebrew Channel calls, each with the `platform-webos` module that holds it, which
+# `webos.rs` must gate out of hosted-entry/store builds.
+COMMUNITY_ONLY_METHODS: dict[str, str] = {
+    "org.webosbrew.hbchannel.service/exec": "jail_repair",
+    # this fork's self-updater (Settings > Software update)
+    "org.webosbrew.hbchannel.service/install": "hbc_install",
+}
 
 LUNA_URI_RE = re.compile(r'"(?:luna|palm)://([^"]+)"')
 TEST_MOD_RE = re.compile(r"^\s*#\[cfg\(\s*(?:test\s*\)|all\(\s*test\b)")
@@ -275,7 +279,8 @@ def check_repo(root: Path = ROOT, store_acg: list[str] | None = None) -> list[st
             continue
         if target in COMMUNITY_ONLY_METHODS:
             webos_rs = (root / "rust-modules/platform-webos/src/webos.rs").read_text(encoding="utf-8", errors="ignore")
-            if '#[cfg(not(feature = "hosted-entry"))]\npub mod jail_repair;' not in webos_rs:
+            module = COMMUNITY_ONLY_METHODS[target]
+            if not re.search(r'#\[cfg\(not\(feature = "hosted-entry"\)\)\]\n(?:///[^\n]*\n)*pub mod ' + module + ';', webos_rs):
                 errors.append(f"{rel}: community-only luna://{target} is not gated out of hosted-entry/store builds")
             continue
         errors.append(f"{rel}: unmapped LS2 URI luna://{target} — classify it in ci/check-ls2-acg.py")
