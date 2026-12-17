@@ -158,6 +158,11 @@ pub struct PlayerScreen {
     pub scrub: Scrub,
     /// Requested relative position across a short burst of immediate tap-seeks.
     seek_burst: player_hud::seek_jump::SeekBurst,
+    /// **This fork: until when the transport stands because an instant jump raised it** (0: it does not).
+    /// While it does, another Left/Right is another jump rather than the scrubber, so rapid taps keep
+    /// jumping with the transport showing where they land (`seek_jump::jump_key`). Any other key, a click
+    /// or a gesture ends it (`end_jump_gesture`).
+    jump_until: u32,
     /// A dedicated FF/REW press that has not yet repeated or been released.
     transport_tap: bool,
     /// **The cadence a HELD Left/Right walks the open Chapters strip at.** The remote streams `Edge::Repeat` at
@@ -237,6 +242,7 @@ impl PlayerScreen {
             hud: HudState::IDLE,
             scrub: Scrub::IDLE,
             seek_burst: player_hud::seek_jump::SeekBurst::IDLE,
+            jump_until: 0,
             transport_tap: false,
             repeat: RepeatGate::IDLE,
             row: HudMotion::new(),
@@ -1649,6 +1655,7 @@ impl PlayerScreen {
             if !continues_seek_burst(key, command) {
                 self.seek_burst.reset();
             }
+            self.jump_until = 0;
             self.drop_transport_tap();
         }
         // **A terminal failure owns the whole frame, so almost nothing may be driven on it.**

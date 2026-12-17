@@ -23,6 +23,7 @@ impl PlayerScreen {
     /// relative jump burst restarts from the playhead.
     pub(super) fn end_jump_gesture(&mut self) {
         self.transport_tap = false;
+        self.jump_until = 0;
         self.seek_burst.reset();
     }
 
@@ -37,7 +38,9 @@ impl PlayerScreen {
 
     fn commit_jump<H: AppLike>(&mut self, ps: &plx_media::route::PlaybackSession,
         forward: bool, now: u32, fx: &mut Effects<'_, H>, interval: plx_plex::plex::session::SkipInterval) {
-        if let Some(target) = self.jump_by(ps, signed_step(forward, interval), false, now) {
+        // This fork: a jump key shows the transport (it lingers as after any other press), so the viewer
+        // sees where the jump landed; upstream left a jump on a hidden transport bare.
+        if let Some(target) = self.jump_by(ps, signed_step(forward, interval), true, now) {
             Self::ask(fx, PlayerReq::CommitSeek(target));
         }
     }
@@ -46,9 +49,9 @@ impl PlayerScreen {
     /// ([`PlayerReq::CommitSeek`], or `commit_seek` in the app's performer). `None` when the
     /// duration is not known: a jump has nothing to clamp against.
     ///
-    /// `keep_hud` is the one difference between the two callers. A jump KEY on a hidden transport
-    /// is a tap that dismisses it again (`hide`), and a seek CONTROL pressed on a visible one keeps
-    /// it up and extends its linger. Both share the burst: presses inside
+    /// `keep_hud` raises the transport (an earlier dismissal is lifted) and extends its linger; without it
+    /// the transport is dismissed. In this fork both callers keep it: a seek CONTROL pressed on a visible
+    /// transport, and a jump KEY, which shows a hidden one so the new position can be read. Both share the burst: presses inside
     /// [`BURST_GAP_MS`](plx_appkit::player_hud::seek_jump::BURST_GAP_MS) accumulate into one target, so keyframe rounding never eats the requested travel.
     pub fn jump_by(&mut self, ps: &plx_media::route::PlaybackSession, step_ns: i64, keep_hud: bool, now: u32) -> Option<i64> {
         let duration = plx_media::player::duration_ns(ps)?;
@@ -56,6 +59,7 @@ impl PlayerScreen {
         let target = self.seek_burst.jump(now, plx_media::player::intended_pos_ns(ps), step_ns, duration);
         self.scrub.cancel();
         if keep_hud {
+            self.hud.dismissed = false;
             self.hud.extend(now, input::HUD_LINGER_MS);
         } else {
             self.hud.hide(false);
@@ -121,11 +125,18 @@ impl PlayerScreen {
             return true;
         }
         if edge == Edge::Down { self.drop_transport_tap(); }
-        if instant_dpad_seeking != InstantDpadSeeking::On || self.hud.visible_at_press {
+        // This fork: a transport an instant jump raised is still a jump's to use (`jump_until`), so a second
+        // press jumps again instead of opening the scrubber.
+        let jumping = !self.hud.visible_at_press || now < self.jump_until;
+        if instant_dpad_seeking != InstantDpadSeeking::On || !jumping {
             self.seek_burst.reset();
+            self.jump_until = 0;
             return false;
         }
-        if edge == Edge::Down { self.commit_jump(ps, forward, now, fx, interval); }
+        if edge == Edge::Down {
+            self.commit_jump(ps, forward, now, fx, interval);
+            self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
+        }
         // The opt-in D-pad path is one immediate jump per fresh press, without a held scrub.
         true
     }
@@ -213,6 +224,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// **This fork: an instant jump on a hidden transport brings the controls up** (the owner's report,
+    /// 2026-12-17: a seek with the OSD off showed nothing, so the new position could not be read). The
+    /// jump still commits at once; the transport then lingers as after any other press.
+    #[test]
+    fn an_instant_jump_on_a_hidden_transport_shows_it() {
+        let _g = plx_base::testlock::serial();
+        let playback = PlaybackFixture::new();
+        super::super::overlay_tests::set_dpad_input(InstantDpadSeeking::On);
+        let _interval = super::super::overlay_tests::SkipIntervalGuard::set(plx_media::route::SkipInterval::Seconds10);
+        let mut page = PlayerScreen::new(EntryId(9), plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.dismissed = true;
+        assert_eq!(key(&playback.session, &mut page, consts::SDLK_RIGHT, Edge::Down, 1_000),
+            vec![PlayerReq::CommitSeek(50_000_000_000)], "the D-pad jump is still immediate");
+        assert!(!page.hud.dismissed, "the D-pad jump shows the transport");
+        assert!(page.hud.visible(&playback.session, 1_100, false), "and it is on screen after the press");
+
+        let mut tap = PlayerScreen::new(EntryId(9), plx_appkit::player_hud::loaded::classic_for_test());
+        tap.hud.dismissed = true;
+        assert!(key(&playback.session, &mut tap, consts::WCODE_FASTFORWARD, Edge::Down, 2_000).is_empty());
+        assert_eq!(key(&playback.session, &mut tap, consts::WCODE_FASTFORWARD, Edge::Up, 2_050),
+            vec![PlayerReq::CommitSeek(50_000_000_000)], "the FF tap still jumps");
+        assert!(!tap.hud.dismissed && tap.hud.visible(&playback.session, 2_100, false), "the FF tap shows the transport");
     }
 
     #[test]
@@ -376,6 +411,8 @@ mod tests {
             key(&playback.session, &mut page, right, Edge::Down, 2_600),
             vec![PlayerReq::CommitSeek(53_000_000_000)]
         );
+        // A transport that is up for another reason than a jump (this fork: one a jump raised keeps jumping).
+        page.jump_until = 0;
         page.hud.dismissed = false;
         key(&playback.session, &mut page, right, Edge::Down, 2_650);
         page.scrub.cancel();
@@ -410,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_jump_hidden_press_seeks_immediately_without_raising_the_hud() {
+    fn seek_jump_hidden_press_seeks_immediately_and_raises_the_hud() {
         let _g = plx_base::testlock::serial();
         let playback = PlaybackFixture::new();
         let _interval =
@@ -426,11 +463,9 @@ mod tests {
                 vec![PlayerReq::CommitSeek(target)]
             );
             assert_eq!(page.scrub.ns, -1, "no preview is waiting for confirmation");
-            assert_eq!(
-                page.hud.until, 0,
-                "the hidden seek does not extend the HUD timer"
-            );
-            assert!(page.hud.dismissed);
+            // This fork: the jump shows the transport, lingering from the press.
+            assert!(page.hud.until > 1_000, "the hidden seek raises the HUD");
+            assert!(!page.hud.dismissed);
             assert!(key(&playback.session, &mut page, sym, Edge::Up, 1_020).is_empty());
         }
     }
