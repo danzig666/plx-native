@@ -48,6 +48,8 @@ pub mod jail_repair;
 /// (hosted-entry) build has no Homebrew Channel and leaves it out.
 #[cfg(not(feature = "hosted-entry"))]
 pub mod hbc_install;
+#[cfg(not(feature = "hosted-entry"))]
+pub mod updater;
 pub mod caps;
 pub mod toast;
 #[cfg(not(test))]

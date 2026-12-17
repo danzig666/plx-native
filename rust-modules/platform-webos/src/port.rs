@@ -59,6 +59,10 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         install_package: crate::webos::hbc_install::install,
         #[cfg(feature = "hosted-entry")]
         install_package: |_, _| Err(plx_os::tv::update::PortFail::Unsupported),
+        #[cfg(not(feature = "hosted-entry"))]
+        open_updater: crate::webos::updater::open,
+        #[cfg(feature = "hosted-entry")]
+        open_updater: plx_os::tv::SystemHooks::NONE.open_updater,
     },
     storage: plx_os::tv::StorageHooks { authority: plx_os::tv::authority::Authority::Helper },
     // The derivation, with the one thing only webOS knows: the Developer Mode install directory, the

@@ -645,6 +645,7 @@ pub(crate) struct Bridge<'a> {
     pub(super) huds: &'a mut super::adapters::huds::HudDriver,
     pub(super) watch_party: &'a mut super::watch_party::WatchParty,
     pub(super) companion: &'a mut super::adapters::companion::CompanionOwner,
+    pub(super) update: &'a mut super::adapters::update::UpdateDriver,
     pub(super) retained: &'a mut BridgeRetained,
 }
 
@@ -965,7 +966,8 @@ impl BridgeRetained {
                 hubs, listing:plx_data::stores::browse::ListingSnapshot::empty(),
                 directory:Default::default(), section_hubs:plx_data::stores::browse::HubsSnapshot::empty(),
                 search:Default::default(),
-            }, stores, false, super::adapters::companion::CompanionOwner::disabled());
+            }, stores, false, super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.screen_inputs.runtime_policy = initial.runtime_policy.map(super::bootstrap::RuntimePolicy::inputs).unwrap_or_default();
         retained.screen_inputs.preferences = initial.ui_preferences.clone();
         // Frozen historical boots derive only their captured install language, never ambient state.
@@ -989,7 +991,8 @@ impl BridgeRetained {
         Self::with_measure(&TTF, now_us, shell, init, super::adapters::session::SessionAdapter::live(mt),
             consent, super::adapters::consent::ConsentAdapter::live(),
             super::adapters::stores::StoreRunner::live(),
-            super::adapters::companion::CompanionOwner::live(plx_base::paths::flavour()))
+            super::adapters::companion::CompanionOwner::live(plx_base::paths::flavour()),
+            super::adapters::update::UpdateDriver::live())
     }
 
     /// The same bridge over a measure that needs no fonts — the ONLY constructor a host test may
@@ -1011,7 +1014,8 @@ impl BridgeRetained {
             super::adapters::session::SessionAdapter::fixture(), Default::default(),
             super::adapters::consent::ConsentAdapter::fixture(),
             super::adapters::stores::StoreRunner::held(),
-            super::adapters::companion::CompanionOwner::disabled());
+            super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         // Keep the test SessionMachine unseated; Search's initial household input, like
@@ -1025,7 +1029,8 @@ impl BridgeRetained {
         consent: plx_telemetry::telemetry::consent::Consent,
         consent_adapter: super::adapters::consent::ConsentAdapter,
         store_runner: super::adapters::stores::StoreRunner,
-        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
+        companion: super::adapters::companion::CompanionOwner,
+        update: super::adapters::update::UpdateDriver) -> (super::runtime_owners::RuntimeOwners, Self) {
         let stores = plx_data::stores::Stores::default();
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
@@ -1041,7 +1046,7 @@ impl BridgeRetained {
             hubs: stores.hubs.snapshot(), listing: browse.listing,
             directory: browse.directory, section_hubs: browse.section_hubs,
             search: Default::default(),
-        }, stores, true, companion);
+        }, stores, true, companion, update);
         super::adapters::stores::refill_client_keys(&mut retained.client_keys);
         retained.search = runtime.bridge(&mut retained).capture_search_publication();
         (runtime, retained)
@@ -1097,7 +1102,8 @@ impl BridgeRetained {
         let (runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, super::platform::Platform::HOST_TEST.shell, init,
             session_adapter, consent,
             consent_adapter, super::adapters::stores::StoreRunner::held(), reads, Default::default(), true,
-            super::adapters::companion::CompanionOwner::disabled());
+            super::adapters::companion::CompanionOwner::disabled(),
+            super::adapters::update::UpdateDriver::disabled());
         retained.metadata_alt_host = |request, _| request.answer(None);
         retained.card_motion_policy = super::card_motion_policy::Capture::neutral();
         (runtime, retained)
@@ -1109,9 +1115,10 @@ impl BridgeRetained {
         consent_adapter: super::adapters::consent::ConsentAdapter,
         store_runner: super::adapters::stores::StoreRunner,
         reads: StorePublications, stores: plx_data::stores::Stores, live_screen_inputs: bool,
-        companion: super::adapters::companion::CompanionOwner) -> (super::runtime_owners::RuntimeOwners, Self) {
+        companion: super::adapters::companion::CompanionOwner,
+        update: super::adapters::update::UpdateDriver) -> (super::runtime_owners::RuntimeOwners, Self) {
         let mut runtime = super::runtime_owners::RuntimeOwners::new(
-            init, session_adapter, consent, consent_adapter, stores, store_runner, companion);
+            init, session_adapter, consent, consent_adapter, stores, store_runner, companion, update);
         let mut retained = Self {
             session_cache_generation: plx_plex::plex::session::visible_generation(),
             plex_visual_inputs: Default::default(),
@@ -1822,7 +1829,8 @@ impl Bridge<'_> {
     /// **Publish the strip's members and the pill that is the page's own** — one write, so the
     /// landing rule (`TabContainer::strip_selected`) cannot name a pill the members do not hold.
     fn publish_strip(&mut self, d: &mut Dispatcher<AppHost>, selected: i32) {
-        self.retained.chrome.members(selected, Self::home_focus(d), self.retained.strip.scroll_pos(), &mut d.nav.tabs.strip);
+        self.retained.chrome.members(selected, Self::home_focus(d), self.retained.strip.scroll_pos(),
+            self.retained.strip.room_ride().pos, &mut d.nav.tabs.strip);
         d.nav.tabs.strip_selected = self.retained.chrome.key_at(selected);
     }
 
@@ -1872,9 +1880,48 @@ impl Bridge<'_> {
         next.name = self.seated_profile_title().and_then(super::watch_party_ui::party_name).unwrap_or_default();
         next.notice_due = !self.watch_party_notice_accepted();
         next.offered = self.retained.screen_inputs.settled && plx_net::net::threaded_tls_ready();
+        let waiting = next.phase == plx_appkit::watch_party::Phase::Reconnecting;
+        let room = next.people_in_room().map(|count| super::chrome::BarRoom { count, waiting });
+        self.retained.chrome.set_room(room, &self.retained.measure);
         if *self.retained.screen_inputs.watch_party == next { return false; }
         self.retained.screen_inputs.watch_party = std::sync::Arc::new(next);
         true
+    }
+
+    pub(crate) fn publish_update(&mut self) -> bool {
+        if !self.retained.live_screen_inputs { return false; }
+        let view = self.update.view();
+        let offered = self.update.offered();
+        let dot_changed = self.retained.chrome.set_update_notice(view.offer.as_ref().is_some_and(|o| o.dot));
+        let inputs_changed = self.retained.screen_inputs.update != view
+            || self.retained.screen_inputs.update_check_offered != offered;
+        if inputs_changed {
+            self.retained.screen_inputs.update = view;
+            self.retained.screen_inputs.update_check_offered = offered;
+            self.retained.screen_inputs.revision = self.retained.screen_inputs.revision.wrapping_add(1);
+        }
+        dot_changed || inputs_changed
+    }
+
+    pub(crate) fn update_pump(&mut self, now_ms: u32, main_ui: bool, playing: bool) {
+        let now_s = self.retained.instant();
+        self.update.pump(now_ms, now_s, main_ui, playing);
+    }
+
+    pub(crate) fn update_resumed(&mut self) {
+        self.update.resumed();
+    }
+
+    pub(crate) fn update_set_enabled(&mut self, on: bool) {
+        self.update.set_enabled(on);
+    }
+
+    pub(crate) fn update_menu_shown(&mut self) {
+        self.update.menu_shown();
+    }
+
+    pub(crate) fn update_erased(&mut self) {
+        self.update.erased();
     }
 
     fn capture_screen_inputs(&mut self) -> bool {
@@ -1912,6 +1959,8 @@ impl Bridge<'_> {
             subtitle_size: Some(plx_media::route::subtitle_size()),
             subtitle_position: Some(plx_media::route::subtitle_position()),
             subtitle_font: Some(plx_media::route::subtitle_font()),
+            subtitle_edge: Some(plx_media::route::subtitle_edge()),
+            subtitle_background: Some(plx_media::route::subtitle_background()),
             direct_play_mode: Some(plx_media::route::direct_play_mode()),
             subtitle_tone: Some(plx_media::player::subtitle_tone()),
             hdr_overlay_brightness: Some(plx_media::route::hdr_overlay_brightness()),
@@ -2025,9 +2074,23 @@ impl Bridge<'_> {
         }
         let labels = self.retained.chrome.labels();
         let chrome_focus = self.retained.chrome.focus(focus);
+        let bar_shown = d.bar_presented(self.navigation_presentation(&d.nav)).is_some();
+        let plate_shown = self.retained.chrome
+            .read_riding(self.retained.strip.chip_expand_pos(), self.retained.strip.room_expand_pos(), self.retained.strip.room_ride())
+            .room.is_some_and(|room| plx_ui::widgets::room_button::plate_shows(&room, self.retained.strip.room_expand_pos()));
+        self.retained.strip.room_waiting(bar_shown && plate_shown && self.retained.chrome.room_waiting());
         self.retained.strip.update(labels, selected, chrome_focus, dt);
         glass.step_tab_band(dt);
         self.publish_strip(d, selected);
+    }
+
+    pub(crate) fn bar_pointer_mode(&mut self, pointer: bool) {
+        self.retained.strip.pointer_mode(pointer);
+    }
+
+    #[cfg(all(test, feature = "sim", feature = "play-feed"))]
+    pub(crate) fn bar_pointer_mode_for_test(&self) -> bool {
+        self.retained.strip.pointer_mode_on()
     }
 
     #[cfg(test)]
@@ -3317,6 +3380,17 @@ impl Bridge<'_> {
         self.retained.chrome.clock_read()
     }
 
+    pub(crate) fn bar_room(&self, pages: &plx_ui::dispatch::Dispatcher<AppHost>) -> Option<super::chrome::BarRoom> {
+        pages.bar_presented(Rig::navigation_presentation(self, &pages.nav))?;
+        self.retained.chrome.room()
+    }
+
+    #[cfg(all(test, feature = "sim"))]
+    pub(crate) fn bar_update_notice(&self, pages: &plx_ui::dispatch::Dispatcher<AppHost>) -> bool {
+        pages.bar_presented(Rig::navigation_presentation(self, &pages.nav)).is_some()
+            && self.retained.chrome.update_notice()
+    }
+
     /// The wall time of the clock reading last published ([`Self::publish_clock`]; `None` without a
     /// reading or without the zone's offset), for the app code that derives from it outside any
     /// screen's views (the HUD model's projected finish time).
@@ -4060,11 +4134,15 @@ impl Rig<AppHost> for Bridge<'_> {
         if !Self::draws_chrome_for(arg) { return; }
         let Some(glass) = glass else { return };
         let p = plx_ui::Painter::root().alpha(nav.chrome_alpha).translate(0.0, -nav.chrome_lift);
-        let chrome = self.retained.chrome.read(self.retained.strip.chip_expand_pos());
+        let chrome = self.retained.chrome.read_riding(self.retained.strip.chip_expand_pos(), self.retained.strip.room_expand_pos(), self.retained.strip.room_ride());
         self.retained.strip.draw(chrome.labels, p, glass.tab_band_mut(), nav);
         // The clock is a status on the bar, so it rides the bar's painter (the tuck, fade and lift)
         // and stays up when a menu consumes the chip below.
         if let Some(clock) = chrome.clock { plx_ui::widgets::draw_top_bar_clock(p, clock); }
+        if let Some(room) = chrome.room {
+            let chip = plx_ui::widgets::chip_cap(chrome.room_ride.clamp(0.0, 1.0), chrome.profile.name_w);
+            plx_ui::widgets::room_button::draw(p, room, chip, chrome.room_expand, self.retained.strip.room_wait_age(), glass.tab_face());
+        }
         // The chip a morphing menu consumed (`lifted`) is the lift's alone: left out here, it is not
         // under the dim and not in the host snapshot the panel's rim refracts.
         if lifted == Some(plx_ui::widgets::TAB_KEY_CHIP) { return; }
@@ -4079,7 +4157,7 @@ impl Rig<AppHost> for Bridge<'_> {
     /// through the host page's tuck (`presented`), exactly what [`Bridge::draw_chrome`] draws.
     fn bar_member_rect(&self, elem: u32, presented: plx_ui::screen::NavPresentation) -> Option<plx_ui::Rect> {
         (elem == plx_ui::widgets::TAB_KEY_CHIP).then(|| {
-            let chrome = self.retained.chrome.read(self.retained.strip.chip_expand_pos());
+            let chrome = self.retained.chrome.read(self.retained.strip.chip_expand_pos(), self.retained.strip.room_expand_pos());
             presented.chrome_rect(plx_ui::widgets::chip_cap(chrome.chip_expand.clamp(0.0, 1.0), chrome.profile.name_w))
         })
     }
@@ -4089,7 +4167,7 @@ impl Rig<AppHost> for Bridge<'_> {
     fn lift_bar_member(&mut self, elem: u32, presented: plx_ui::screen::NavPresentation,
         material: Option<plx_gfx::gfx::GlassFace>, ground: &plx_ui::underlay::UnderlayField) {
         if elem != plx_ui::widgets::TAB_KEY_CHIP { return; }
-        let chrome = self.retained.chrome.read(self.retained.strip.chip_expand_pos());
+        let chrome = self.retained.chrome.read(self.retained.strip.chip_expand_pos(), self.retained.strip.room_expand_pos());
         let p = plx_ui::Painter::root().alpha(presented.chrome_alpha).translate(0.0, -presented.chrome_lift);
         plx_ui::widgets::lift_profile_chip(p, chrome.profile, chrome.chip_expand, material, ground);
     }
@@ -5212,7 +5290,7 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
         let position = home.grid_position::<AppHost>(focus, &cx);
         let (row, col) = position.map(|(r, c)| (r as i64, c as i64)).unwrap_or((-1, -1));
         let hf = match rig.retained.chrome.focus(focus) {
-            plx_ui::widgets::TopFocus::Chip => -1,
+            plx_ui::widgets::TopFocus::Chip | plx_ui::widgets::TopFocus::Room => -1,
             plx_ui::widgets::TopFocus::Pill(i) => -(i as i64 + 2),
             plx_ui::widgets::TopFocus::Away => focus.filter(|key| key.elem < 2).map_or(-1, |key| key.elem as i64),
         };
@@ -5281,6 +5359,7 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
         let top = rig.retained.chrome.focus(focus);
         let (zone, row, col, recent, card) = match top {
             plx_ui::widgets::TopFocus::Chip => ("Chip", -1i64, -1i64, -1i64, false),
+            plx_ui::widgets::TopFocus::Room => ("Room", -1i64, -1i64, -1i64, false),
             plx_ui::widgets::TopFocus::Pill(_) => ("Strip", -1i64, -1i64, -1i64, false),
             plx_ui::widgets::TopFocus::Away => search.probe(focus),
         };
@@ -7113,6 +7192,9 @@ mod sort_filter_vocabulary_route_tests;
 #[cfg(test)]
 #[path = "account_menu_route_tests.rs"]
 mod account_menu_route_tests;
+#[cfg(test)]
+#[path = "room_button_route_tests.rs"]
+mod room_button_route_tests;
 #[cfg(test)]
 #[path = "card_rest_route_tests.rs"]
 mod card_rest_route_tests;

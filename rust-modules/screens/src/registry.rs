@@ -2134,10 +2134,18 @@ pub enum LoopReq {
     /// Lab builds only, and it changes no route: the tester stays where they were and the toast
     /// says what happened.
     AccountSendDiagnostics,
+    /// Toggle automatic update checks in device state (`update-check.json`).
+    SetUpdateCheck(bool),
+    /// Mark the currently offered update notice dot as seen when opening the Account menu.
+    UpdateNoticeSeen,
     /// Open a host-provided extension screen (`AppArg::Extension(kind)`).
     OpenExtension(u32),
     /// An action emitted by an active extension screen (`ExtensionScreen::step`).
     Extension(ExtensionAction),
+}
+
+pub fn room_press(elem: u32) -> Option<LoopReq> {
+    (elem == plx_ui::widgets::TAB_KEY_ROOM).then_some(LoopReq::OpenSettings(SettingsPage::WatchParty))
 }
 
 /// Any host that carries this bundle. The screens under `screens/` are written against it, so the

@@ -717,6 +717,7 @@ fn text_fit_inputs() -> RootInputs {
         update_value: String::new(),
         signed_in: true, multi_user: false, library_count: 0,
         auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: false,
+        update_check_offered: false, update_check: true,
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),

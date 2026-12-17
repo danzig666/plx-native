@@ -12,6 +12,7 @@ pub mod sink;
 pub mod sound;
 pub mod toast;
 pub mod update;
+pub mod updater;
 pub mod uri;
 
 pub use authority::StorageHooks;
@@ -82,7 +83,7 @@ pub struct SecureHooks {
     pub mode: secure::StoreMode,
 }
 
-/// The platform's Home key and its system toast.
+/// The platform's Home key, its system toast, and its updater launcher.
 pub struct SystemHooks {
     pub go_home: fn(),
     pub poll_home: fn(),
@@ -90,6 +91,7 @@ pub struct SystemHooks {
     /// Homebrew Channel's `install`, streamed (this fork's self-updater, [`update`]): the payload,
     /// and a sink handed every reply in order that returns `false` once it has its answer.
     pub install_package: fn(&str, &mut dyn FnMut(&str) -> bool) -> Result<(), update::PortFail>,
+    pub open_updater: fn(Option<&str>) -> updater::Attempt,
 }
 
 /// The Starfish, ACB and `com.webos.media` verbs: webOS's own playback seam, named for what it is.
@@ -133,9 +135,15 @@ impl SecureHooks {
 }
 
 impl SystemHooks {
-    /// No Home key and no system bus: the toast says so in the log and reports it was not sent.
-    pub const NONE: Self = Self { go_home: nothing, poll_home: nothing, deliver_toast: toast::deliver_without_port,
-        install_package: |_, _| Err(update::PortFail::Unsupported) };
+    /// No Home key and no system bus: the toast says so in the log and reports it was not sent, and
+    /// launching an updater answers [`updater::Opened::Unsupported`].
+    pub const NONE: Self = Self {
+        go_home: nothing,
+        poll_home: nothing,
+        deliver_toast: toast::deliver_without_port,
+        open_updater: updater::open_without_port,
+        install_package: |_, _| Err(update::PortFail::Unsupported),
+    };
 }
 
 impl LegacyWebosMedia {
@@ -196,7 +204,7 @@ mod tests {
         let Services {
             identity: IdentityHooks { probe_device, start_capability_probe, repair_native_video, packet_probe, device_files, system_locale, sound_output, device_id },
             secure: SecureHooks { seal, open, remove, mode },
-            system: SystemHooks { go_home, poll_home, deliver_toast, install_package },
+            system: SystemHooks { go_home, poll_home, deliver_toast, open_updater, install_package },
             storage: StorageHooks { authority },
             layout: Layout { payload_dir, state_root, fallback_dir },
             libraries: Libraries { curl, egl },
@@ -244,6 +252,15 @@ mod tests {
             toast::Sent { reply: None, outcome: toast::Outcome::NoBus }
         );
         assert_eq!(install_package("{}", &mut |_| true), Err(update::PortFail::Unsupported), "no Homebrew Channel to install through");
+        assert_eq!(
+            open_updater(None),
+            updater::Attempt { reply: None, outcome: updater::Opened::Unsupported }
+        );
+        assert_eq!(
+            open_updater(Some("com.example.absent")),
+            updater::Attempt { reply: None, outcome: updater::Opened::Unsupported }
+        );
+        assert_eq!(updater::open(), updater::Opened::Unsupported);
 
         assert_eq!(authority, authority::Authority::Files, "no storage helper: the app keeps its records in files");
 

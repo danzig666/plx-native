@@ -798,10 +798,12 @@ fn hud_model(
     let playpos_ns = position_ns.unwrap_or(0);
     let duration_ns = plx_media::player::duration_ns(ps);
     let loading = plx_media::player::loading(ps);
-    let seeking = plx_media::player::state(ps) == plx_media::player::PlaybackState::Seeking
+    let state = plx_media::player::state(ps);
+    let seeking = state == plx_media::player::PlaybackState::Seeking
         || plx_media::player::seek_pending(ps).is_some();
     let scrub_ns = plx_media::player::TX.scrub_ns.load(Relaxed);
-    let advancing = plx_media::player::state(ps) == plx_media::player::PlaybackState::Playing;
+    let advancing = state == plx_media::player::PlaybackState::Playing;
+    let paused_state = state == plx_media::player::PlaybackState::Paused;
     let is_live = plx_media::route::is_live(ps);
     let (is_episode, is_movie) = if is_live { (false, false) } else {
         meta.now_playing().map_or((false, false), |n| (n.is_real_episode, n.is_movie))
@@ -812,7 +814,7 @@ fn hud_model(
             is_movie_or_episode: is_episode || is_movie,
             is_preview: plx_media::route::is_preview(ps),
             advancing,
-            viewer_paused,
+            paused: paused_state,
             seeking,
             loading,
             scrubbing: scrub_ns >= 0,
@@ -885,7 +887,54 @@ fn publish_product_frame(app: &mut App, was_player: bool) {
         app.pages.present.note_in_scope(scope,
             plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle));
     }
+    let main_ui = is_main_ui_ready(&app.pages);
+    let playing = matches!(app.pages.top_or_mounting_arg(), Some(AppArg::Player))
+        || matches!(app.pages.nav.tabs.stack.pending_dest(), Some(AppArg::Player))
+        || plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Idle
+        || plx_media::route::play_pending();
+    let update_changed = {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.update_pump(clock::now(), main_ui, playing);
+        bridge.publish_update()
+    };
+    if update_changed {
+        app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+    }
     publish_player_model(app);
+}
+
+fn is_main_ui_ready(pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>) -> bool {
+    use plx_machine::machine::NavOp;
+    if pages.nav.suspended || super::bridge::consent_up(pages) {
+        return false;
+    }
+    if pages.nav.tabs.stack.pending_dest().is_some() {
+        return false;
+    }
+    if pages.has_parked_nav(|op| {
+        matches!(
+            op,
+            NavOp::Root(_)
+                | NavOp::Push(_)
+                | NavOp::Replace(_)
+                | NavOp::SelectTab(_)
+                | NavOp::SelectTabWithChild { .. }
+        ) || matches!(op, NavOp::Present(AppArg::FirstRunConsent(_)))
+    }) {
+        return false;
+    }
+    matches!(
+        pages.top_or_mounting_arg(),
+        Some(arg)
+            if !matches!(
+                arg,
+                AppArg::Login
+                    | AppArg::Profiles
+                    | AppArg::Onboard
+                    | AppArg::FirstRunConsent(_)
+                    | AppArg::Player
+            )
+    )
 }
 
 /// Frame-boundary runner inputs, captured before the event pump.
@@ -1504,6 +1553,7 @@ unsafe fn host_foreground(app: &mut App, edge: Lifecycle, playing: bool,
         // re-reads every page, so the reconnect owes no second resync.
         app.runtime.bridge(&mut app.bridge).notify_network_changed();
         app.runtime.bridge(&mut app.bridge).notify_resume();
+        app.runtime.bridge(&mut app.bridge).update_resumed();
         // The television may have been away long enough for every page to be stale.
         app.reread.resume();
         // Reacquire only on DID foreground, before playback restoration and rendering.
@@ -3532,6 +3582,8 @@ pub(super) fn request_local_erasure_with_ext(
     let failed = super::finish_recording(rec, bridge.landgate());
     bridge.recording_retired_for_erasure(failed);
     bridge.watch_party_leave(clock::now());
+    bridge.update_erased();
+    let _ = bridge.publish_update();
     delete_all_local_data_and_sign_out(pages);
     true
 }
@@ -3635,6 +3687,28 @@ pub(super) fn execute_loop_command(
             // has taken a `&PlaybackSession` since phase 9, and `lab::request_upload` with it).
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {
                 crate::lab::request_upload("menu", &resources.player.session, &resources.adapters.player);
+            }
+            plx_screens::registry::LoopReq::SetUpdateCheck(on) => {
+                bridge.update_set_enabled(on);
+                if bridge.publish_update() {
+                    pages.present.note_in_scope(
+                        plx_machine::present::Scope::Page,
+                        plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle),
+                    );
+                    pages.present.note_in_scope(
+                        plx_machine::present::Scope::Surface,
+                        plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Input),
+                    );
+                }
+            }
+            plx_screens::registry::LoopReq::UpdateNoticeSeen => {
+                bridge.update_menu_shown();
+                if bridge.publish_update() {
+                    pages.present.note_in_scope(
+                        plx_machine::present::Scope::Page,
+                        plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle),
+                    );
+                }
             }
             plx_screens::registry::LoopReq::OpenExtension(kind) => {
                 super::bridge::dismiss_surfaces(pages);
@@ -4226,8 +4300,11 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             // Player/Detail frames was pure waste on the A53. Scoped, because the page can be the
             // one UNDER the account popover and its glass backdrop is refreshed off the
             // underlay's motion.
+            let pointer = !app.ptr.dpad_mode;
             let (_, moving) = plx_machine::motion::report::scoped_motion(|| {
-                app.runtime.bridge(&mut app.bridge).update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
+                let mut bridge = app.runtime.bridge(&mut app.bridge);
+                bridge.bar_pointer_mode(pointer);
+                bridge.update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
             });
             fr.underlay_moving |= moving;
         }
@@ -7596,6 +7673,396 @@ pub(in crate::app) mod lifecycle_regression_tests {
         clock::unpin_for_test();
     }
 
+    #[test]
+    fn a_room_that_starts_or_ends_owes_the_settled_bar_one_frame_and_the_same_room_none() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        pump(&mut app, 1000);
+        let first = app.pages.present.damage_epoch();
+        pump(&mut app, 1000);
+        assert_eq!(app.pages.present.damage_epoch(), first, "outside a room: no damage");
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages).map(|room| room.count), Some(2), "premise: Home's bar shows the room of two");
+        let entered = app.pages.present.damage_epoch();
+        assert!(entered > first, "entering a room: one frame owed");
+        pump(&mut app, 1500);
+        assert_eq!(app.pages.present.damage_epoch(), entered, "the same room later: no damage");
+        app.runtime.watch_party.driver.leave(2000);
+        pump(&mut app, 2000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), None, "premise: the room is left");
+        assert!(app.pages.present.damage_epoch() > entered, "leaving: one frame owed");
+    }
+
+    #[test]
+    fn a_room_that_drops_owes_the_settled_bar_one_frame() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        let shown = |app: &mut App| app.runtime.bridge(&mut app.bridge).bar_room(&app.pages);
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: false }), "premise: Home's bar shows the room of two");
+        let connected = app.pages.present.damage_epoch();
+        app.runtime.watch_party.driver.drop_connection_for_test(1500);
+        pump(&mut app, 1500);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: true }), "the dropped room keeps its count and waits");
+        assert!(app.pages.present.damage_epoch() > connected, "the drop owes the settled bar a frame");
+    }
+
+    #[test]
+    fn a_room_change_under_an_open_menu_retakes_the_page_the_menu_froze() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        super::super::bridge::open_account_menu(&mut app.pages);
+        for i in 40..80 { frame(&mut app, i * 16); }
+        assert_eq!(app.pages.input_scope(), plx_machine::present::Scope::Surface, "premise: the menu holds input");
+        let page = app.pages.present.page_damage_epoch();
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        super::super::watch_party_ui::pump(&mut app, 1300);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), Some(BarRoom { count: 2, waiting: false }),
+            "premise: the bar under the menu shows the room");
+        assert!(app.pages.present.page_damage_epoch() > page, "the page under the menu is drawn again with its room");
+    }
+
+    #[test]
+    fn update_check_defers_toast_while_stack_empty_or_nav_or_consent_pending() {
+        use std::cell::RefCell;
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy, Stored};
+        use plx_net::net::{RequestFailure, Resp};
+
+        thread_local! {
+            static TOASTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn get_none(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            Ok(Resp {
+                status: 404,
+                body: Vec::new(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn record_toast(msg: &str) {
+            TOASTS.with(|t| t.borrow_mut().push(msg.to_owned()));
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-pending-guard");
+        _sess.seated("", "acct");
+        TOASTS.with(|t| t.borrow_mut().clear());
+
+        let dir = std::env::temp_dir().join(format!("plx-run-update-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _clean = Clean(dir.clone());
+        let cached = Stored {
+            enabled: true,
+            checked_at_s: Some(1_700_000_000),
+            latest: AppVersion::parse("0.12.0"),
+            release_url: Some("https://plyn.tv/install/".to_owned()),
+            toasted: None,
+            seen: None,
+            ..Stored::default()
+        };
+        std::fs::write(dir.join(crate::app::adapters::update::STATE_FILE_NAME), cached.to_json()).unwrap();
+
+        let mut app = app();
+        let init = Init {
+            current: AppVersion::parse("0.11.0").unwrap(),
+            policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+        };
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            init, vec![dir], true, get_none, record_toast,
+        );
+        app.runtime.bridge(&mut app.bridge).publish_clock(Some(crate::app::clock::Reading {
+            unix_ms: 1_700_000_010_000, utc_offset_s: None,
+        }));
+
+        // (1) Empty stack (boot frame 1 before nav_root commits): must not treat None as Home.
+        assert!(!super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "no toast when top_arg is None");
+
+        // (2) Parked Root(Home) + parked FirstRunConsent before commit: still deferred.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        super::super::bridge::open_first_run_consent_at(&mut app.pages, 0);
+        assert!(!super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "no toast while nav/consent parked");
+
+        // (3) Commit mounts Home + FirstRunConsent surface: still deferred until consent closes.
+        frame(&mut app, 16);
+        assert!(super::super::bridge::consent_up(&app.pages));
+        assert!(!super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "no toast while consent surface mounted");
+
+        // (4) Dismiss consent surface on Home, then background: toast stays deferred while suspended.
+        super::super::bridge::dismiss_surfaces_now(&mut app.pages);
+        frame(&mut app, 32);
+        super::super::bridge::background(&mut app.pages);
+        assert!(app.pages.nav.suspended);
+        assert!(!super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "no toast while app is backgrounded");
+
+        // (5) Foreground with a PageDip navigation transition in NavStack::pending: still deferred until committed.
+        super::super::bridge::foreground(&mut app.pages);
+        app.pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::PageDip::default());
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Login);
+        // Step dispatcher so the parked op moves into NavStack::pending without finishing the fade yet.
+        frame(&mut app, 48);
+        assert!(app.pages.nav.tabs.stack.pending_dest().is_some());
+        assert!(!super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "no toast while NavStack::pending is active");
+
+        // (6) Cancel/settle back onto Home under Immediate transition: now settles into main UI and toasts once.
+        app.pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::Immediate);
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 64);
+        assert!(super::is_main_ui_ready(&app.pages));
+        publish_product_frame(&mut app, false);
+        assert_eq!(TOASTS.with(|t| t.borrow().len()), 1, "toasts once Home is settled and foregrounded");
+    }
+
+    #[test]
+    fn update_check_toasts_once_on_main_ui_and_clears_chip_dot_when_account_menu_opens() {
+        use std::cell::RefCell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy, Stored};
+        use plx_net::net::{RequestFailure, Resp};
+
+        thread_local! {
+            static TOASTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        static FETCHES: AtomicUsize = AtomicUsize::new(0);
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            FETCHES.fetch_add(1, Ordering::Relaxed);
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn record_toast(msg: &str) {
+            TOASTS.with(|t| t.borrow_mut().push(msg.to_owned()));
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-lifecycle");
+        _sess.seated("", "acct");
+        TOASTS.with(|t| t.borrow_mut().clear());
+        FETCHES.store(0, Ordering::Relaxed);
+
+        let dir = std::env::temp_dir().join(format!("plx-run-update-life-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _clean = Clean(dir.clone());
+
+        let mut app = app();
+        let init = Init {
+            current: AppVersion::parse("0.11.0").unwrap(),
+            policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+        };
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            init, vec![dir.clone()], true, get_feed, record_toast,
+        );
+        app.runtime.bridge(&mut app.bridge).publish_clock(Some(crate::app::clock::Reading {
+            unix_ms: 1_700_000_000_000, utc_offset_s: None,
+        }));
+
+        // On Login: Load -> Fetch completes, offer & dot appear in view, but toast stays deferred.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Login);
+        frame(&mut app, 16);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 32);
+        publish_product_frame(&mut app, false);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "toast deferred on Login");
+        assert!(!app.runtime.bridge(&mut app.bridge).bar_update_notice(&app.pages), "Login renders no bar");
+
+        // On Player: toast stays deferred during playback.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Player);
+        frame(&mut app, 48);
+        publish_product_frame(&mut app, true);
+        assert!(TOASTS.with(|t| t.borrow().is_empty()), "toast deferred on Player");
+
+        // Enter Home: bar displays the notice dot and toast fires once.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 4..=40u32 {
+            frame(&mut app, i * 16);
+            publish_product_frame(&mut app, false);
+        }
+        assert_eq!(TOASTS.with(|t| t.borrow().len()), 1, "toast fires once on entering main UI");
+        assert!(TOASTS.with(|t| t.borrow()[0].contains("0.12.0")));
+        assert!(app.runtime.bridge(&mut app.bridge).bar_update_notice(&app.pages), "chip badge active on Home");
+
+        // Open AccountMenu: UpdateNoticeSeen clears dot and retakes frozen host snapshot under menu.
+        let frozen_page = app.pages.present.page_damage_epoch();
+        super::super::bridge::open_account_menu(&mut app.pages);
+        frame(&mut app, 700);
+        assert!(!app.runtime.bridge(&mut app.bridge).bar_update_notice(&app.pages), "dot cleared on menu open");
+        assert_eq!(
+            app.runtime.bridge(&mut app.bridge).views().inputs.update.offer.as_ref().map(|o| o.dot),
+            Some(false),
+        );
+        assert!(
+            app.pages.present.page_damage_epoch() > frozen_page,
+            "page under open menu retakes snapshot without the dot"
+        );
+
+        // Flush persist and inspect saved state.
+        publish_product_frame(&mut app, false);
+        let saved = Stored::from_json(&std::fs::read(dir.join(crate::app::adapters::update::STATE_FILE_NAME)).unwrap());
+        assert_eq!(saved.latest, AppVersion::parse("0.12.0"));
+        assert_eq!(saved.toasted, AppVersion::parse("0.12.0"));
+        assert_eq!(saved.seen, AppVersion::parse("0.12.0"));
+    }
+
+    #[test]
+    fn update_check_toggle_resume_sign_out_keeps_and_erasure_resets() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy};
+        use plx_net::net::{RequestFailure, Resp};
+
+        static FETCHES: AtomicUsize = AtomicUsize::new(0);
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            FETCHES.fetch_add(1, Ordering::Relaxed);
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn noop_toast(_msg: &str) {}
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-toggle-resume");
+        _sess.seated("", "acct");
+        FETCHES.store(0, Ordering::Relaxed);
+
+        let dir = std::env::temp_dir().join(format!("plx-run-update-tog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _clean = Clean(dir.clone());
+
+        let mut app = app();
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            Init {
+                current: AppVersion::parse("0.11.0").unwrap(),
+                policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+            },
+            vec![dir.clone()],
+            true,
+            get_feed,
+            noop_toast,
+        );
+        let pump_at = |app: &mut App, now_ms: u32, wall_s: i64| {
+            let mut b = app.runtime.bridge(&mut app.bridge);
+            b.publish_clock(Some(crate::app::clock::Reading { unix_ms: wall_s * 1_000, utc_offset_s: None }));
+            b.update_pump(now_ms, true, false);
+            let _ = b.publish_update();
+        };
+
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 1..=5u32 {
+            frame(&mut app, i * 16);
+        }
+        pump_at(&mut app, 100, 1_700_000_000);
+        pump_at(&mut app, 116, 1_700_000_000);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+        assert!(app.runtime.bridge(&mut app.bridge).bar_update_notice(&app.pages));
+
+        let run_req = |app: &mut App, req: plx_screens::registry::LoopReq| {
+            let App {
+                runtime, bridge, pages, player, adapters, menu_play_await, repause_at,
+                refresh_hubs, ptr, rec, boot_initial, theme_music, ..
+            } = app;
+            let mut b = runtime.bridge(bridge);
+            let mut res = super::super::content::CommandResources {
+                player, adapters, menu_play_await, playback: &mut super::super::playback::LivePlaybackResources,
+                repause_at, refresh_hubs, ptr, rec, boot_initial, theme_music,
+            };
+            execute_loop_command(req, pages, &mut b, &mut res)
+        };
+
+        // Toggle off hides the dot in the same call and disables offers.
+        run_req(&mut app, plx_screens::registry::LoopReq::SetUpdateCheck(false));
+        assert!(!app.runtime.bridge(&mut app.bridge).bar_update_notice(&app.pages), "dot hides immediately");
+        assert!(!app.runtime.bridge(&mut app.bridge).views().inputs.update.enabled);
+        assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.offer.is_none());
+
+        // Foreground resume while off (even past 12h) never fetches.
+        unsafe { host_foreground(&mut app, Lifecycle::DidForeground, false, |_| {}); }
+        pump_at(&mut app, 200, 1_700_050_000);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+
+        // Toggle back on + resume triggers fetch only past 12h.
+        run_req(&mut app, plx_screens::registry::LoopReq::SetUpdateCheck(true));
+        pump_at(&mut app, 216, 1_700_050_000);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 2, "enabling past 12h fetches once");
+
+        // Foreground resume within 12h does not re-fetch; past 12h does.
+        unsafe { host_foreground(&mut app, Lifecycle::DidForeground, false, |_| {}); }
+        pump_at(&mut app, 232, 1_700_050_100);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 2, "within 12h throttle");
+        unsafe { host_foreground(&mut app, Lifecycle::DidForeground, false, |_| {}); }
+        pump_at(&mut app, 248, 1_700_100_000);
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 3, "resume past 12h re-checks");
+
+        // Flush state file, then verify SignOut preserves it and erasure resets without stale persist.
+        pump_at(&mut app, 264, 1_700_100_000);
+        let state_file = dir.join(crate::app::adapters::update::STATE_FILE_NAME);
+        assert!(state_file.exists());
+        run_req(&mut app, plx_screens::registry::LoopReq::AccountSignOut);
+        assert!(state_file.exists(), "device update-check.json survives account sign-out");
+        assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.enabled);
+
+        assert!(request_local_erasure(&mut app.rec, &mut app.runtime.bridge(&mut app.bridge), &mut app.pages));
+        assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.offer.is_none());
+        assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.enabled);
+    }
+
+    #[test]
+    fn the_bar_hears_each_frame_whether_the_pointer_or_the_d_pad_moves_focus() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        for (i, dpad) in [false, true, false].into_iter().enumerate() {
+            app.ptr.dpad_mode = dpad;
+            let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+            fr.now = (40 + i as u32) * 16;
+            fr.dt = 0.016;
+            unsafe { update(&mut app, &mut fr); }
+            assert_eq!(app.runtime.bridge(&mut app.bridge).bar_pointer_mode_for_test(), !dpad, "D-pad mode {dpad}");
+        }
+    }
+
     /// **The dev fps counter and the bar's clock do not collide.** The counter's right digit ends
     /// where the clock does (the margin, 1824); with a clock on the bar it steps left of the clock by
     /// at least the bar's own 16 px rung, whatever the face's width, and with none it has not moved.
@@ -8294,6 +8761,94 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(model.sub_position, SubtitlePosition::HIGH, "subtitle_position()");
         assert_eq!(model.sub_tone, SubtitleTone::Charcoal, "subtitle_tone()");
         assert!((model.bitmap_by_key)(1).is_none(), "the lookup is the media function, over an empty store");
+    }
+
+    /// **Paused movies and episodes keep projecting a finish time and update once per minute**, on
+    /// both Feed (`PlaybackState::Playing` + `viewer_paused`) and URI (`PlaybackState::Paused` +
+    /// `viewer_paused`), while busy/scrubbing states still suppress it.
+    #[test]
+    fn hud_model_projects_end_time_while_paused_and_ticks_each_minute() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let prev_end_time = plx_media::route::hud_end_time();
+        plx_media::route::restore_hud_end_time(true);
+        assert!(app.runtime.bridge(&mut app.bridge).metadata_run(
+            plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
+                is_episode: false,
+                is_real_episode: false,
+                is_movie: true,
+                title: "Fixture Movie".into(),
+                ep_title: String::new(),
+                season: 0,
+                index: 0,
+                summary: String::new(),
+                year: 2026,
+                dur_ms: 45 * 60_000,
+                rating: String::new(),
+                thumb: String::new(),
+                detail_rk: "1".into(),
+            })),
+        ));
+        const BASE_S: i64 = 1_795_640_400; // 21:00:00 UTC
+        let wall_at = |s: i64| plx_ui::fmt::Wall::from_secs(s, 0);
+        let pos_ns = 10 * 60 * 1_000_000_000i64;
+        let dur_ns = 45 * 60 * 1_000_000_000i64; // 35m remaining
+
+        // Feed paused after first frame: state is Playing, viewer_paused is true.
+        let feed_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(feed_attempt, plx_media::player::attempt_view::Backend::Feed);
+        assert!(app.player.session.ingest_attempt_facts(
+            feed_attempt,
+            plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts {
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Playing);
+        let feed_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m30 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 30)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // URI paused: state is Paused, viewer_paused is true.
+        let uri_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(uri_attempt, plx_media::player::attempt_view::Backend::Uri);
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Paused),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let uri_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let uri_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // Buffering still suppresses the estimate even if paused.
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Buffering),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let buffering = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        plx_media::route::restore_hud_end_time(prev_end_time);
+
+        assert!(feed_m0.paused);
+        assert_eq!(feed_m0.end_time, feed_m30.end_time, "steady within the minute on Feed pause");
+        assert!(feed_m0.end_time.is_some(), "Feed pause shows a finish time");
+        assert_ne!(feed_m0.end_time, feed_m60.end_time, "Feed pause ticks after one minute");
+        assert_eq!(uri_m0.end_time, feed_m0.end_time, "URI pause matches Feed pause");
+        assert_eq!(uri_m60.end_time, feed_m60.end_time, "URI pause ticks after one minute");
+        assert_eq!(buffering.end_time, None, "buffering still suppresses end time");
     }
 
     /// **An app-side write to the player's ring is paired with an engine re-seat.** `nav.focus` is

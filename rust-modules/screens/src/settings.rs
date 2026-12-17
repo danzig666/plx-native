@@ -1099,6 +1099,7 @@ enum RootId {
     AutoSignIn,
     DetailAutoplay,
     Resolution,
+    UpdateCheck,
     /// One server's switch. Its key is [`PLAINTEXT_KEY_BASE`] plus its position in the section
     /// ([`root_form`] assigns it); its identity is the machine, so a rebuild keeps the row.
     Plaintext(ServerMachineId),
@@ -1133,7 +1134,8 @@ impl FormId for RootId {
             RootId::LibraryOrder => 13,
             RootId::Diagnostics => 12,
             RootId::Extension(_) => 14,
-            RootId::SoftwareUpdate => 15,
+            RootId::UpdateCheck => 15,
+            RootId::SoftwareUpdate => 16,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })
@@ -1149,6 +1151,7 @@ impl FormId for RootId {
             RootId::AutoSignIn => "auto_sign_in",
             RootId::DetailAutoplay => "detail_autoplay",
             RootId::Resolution => "resolution",
+            RootId::UpdateCheck => "update_check",
             // one row per server, so no one name fits them all: the position names each (`row.<i>`)
             RootId::Plaintext(_) => return None,
             RootId::Privacy => "privacy",
@@ -1168,6 +1171,7 @@ enum Action {
     /// A `Nav` row's slot: opening its page is [`RowKind::Nav`]'s job, so nothing dispatches this.
     Door,
     AutoSignIn,
+    UpdateCheck,
     /// A server's "connect without encryption" switch.
     Plaintext(ServerMachineId),
     /// Host-provided extension menu row.
@@ -1181,6 +1185,7 @@ pub struct RootPage {
     state: RootState,
     session_watch: Option<(u64, bool, u32)>,
     inputs: crate::registry::ScreenInputs,
+    update_check_offered: bool,
     session_snapshot: std::sync::Arc<plx_plex::plex::session::Session>,
     pending_auto: Option<(bool, std::sync::mpsc::Receiver<bool>)>,
     auto_receipt: Option<bool>,
@@ -1191,6 +1196,8 @@ pub struct RootPage {
     /// A switch flipped here and not yet reflected by the answers it reads (`grant::choices`):
     /// shown optimistically until they agree.
     pending_plaintext: Option<(String, bool)>,
+    /// An update-check toggle flipped here and not yet reflected by `inputs.update.enabled`.
+    pending_update_check: Option<bool>,
     /// The shared question (`screens::plaintext_question`), asked when a switch is turned ON.
     alert: PlaintextAlert,
     /// `plex::grant::revision` as last read — an offer or an answer landing rebuilds the rows.
@@ -1219,6 +1226,7 @@ struct RootState {
     trace: plx_os::playback_trace::Status,
     /// The self-updater's state, as the runner last answered it.
     update: crate::registry::UpdateStatus,
+    update_check: bool,
 }
 
 impl LogicalState for RootState {
@@ -1235,6 +1243,7 @@ impl LogicalState for RootState {
         let update = update::root_value(&self.update);
         if !update.is_empty() { w.u8(0xd4).str(&update); }
         if self.detail_autoplay == plx_plex::plex::session::DetailAutoplay::ThemeMusic { w.u8(0xd2); }
+        if !self.update_check { w.u8(0xd3); }
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1248,6 +1257,9 @@ impl LogicalState for RootState {
             self.sel.0, self.auto_sign_in, self.detail_autoplay, self.language.tag()
         ));
         out.push_str(&format!(" trace={:?}", self.trace));
+        if !self.update_check {
+            out.push_str(" update_check=false");
+        }
         if !self.plaintext.is_empty() {
             out.push_str(&format!(" plaintext={:?}", self.plaintext));
         }
@@ -1288,6 +1300,9 @@ struct RootInputs {
     /// (`plx_os::tv::device::ui_resolution_offered`). A plain flag, like the others, so the
     /// builder stays pure and a test can state either answer.
     resolution_offered: bool,
+    /// Whether this install offers automatic update checks (direct installs only).
+    update_check_offered: bool,
+    update_check: bool,
     language: plx_os::i18n::Preference,
     /// What shows under a poster (the stored setting, read at the build), which the Under posters
     /// row summarises the way Language shows its name.
@@ -1338,6 +1353,7 @@ fn sentence_for_row(id: Option<&RootId>, ext: Option<&crate::registry::Extension
         Some(RootId::AutoSignIn) => Cow::Borrowed(msg::settings_auto_sign_in_detail()),
         Some(RootId::DetailAutoplay) => Cow::Borrowed(msg::settings_detail_autoplay_detail()),
         Some(RootId::Resolution) => Cow::Borrowed(msg::settings_resolution_detail()),
+        Some(RootId::UpdateCheck) => Cow::Borrowed(msg::settings_update_check_detail()),
         Some(RootId::Privacy) => Cow::Borrowed(msg::settings_privacy_detail()),
         Some(RootId::Diagnostics) => Cow::Borrowed(msg::settings_diagnostics_detail()),
         Some(RootId::SoftwareUpdate) => Cow::Borrowed(msg::settings_update_root_detail()),
@@ -1444,6 +1460,13 @@ fn root_form_with_extension(inputs: &RootInputs, extension_row: Option<&crate::r
             Row::new(plx_os::i18n::msg::settings_resolution_title())
                 .value(super::preferences::resolution_label(inputs.resolution))
                 .chevron(true),
+        )
+        .item_if(
+            inputs.update_check_offered,
+            RootId::UpdateCheck,
+            RowKind::Toggle,
+            Action::UpdateCheck,
+            Row::new(plx_os::i18n::msg::settings_update_check_title()).toggle(inputs.update_check),
         );
     let has_plaintext = signed_in && !inputs.plaintext.is_empty();
     let mut plaintext = FormSection::new(plx_os::i18n::msg::settings_plaintext_section()).visible(has_plaintext);
@@ -1526,6 +1549,7 @@ impl RootPage {
             form: FormTable::page(super::registry::BAND),
             session_watch: Default::default(),
             inputs: inputs.clone(),
+            update_check_offered: inputs.update_check_offered,
             session_snapshot: Default::default(),
             pending_auto: None,
             auto_receipt: None,
@@ -1533,6 +1557,7 @@ impl RootPage {
             order_preview: library_order::Preview::new(),
             plaintext_rows: Vec::new(),
             pending_plaintext: None,
+            pending_update_check: None,
             alert: PlaintextAlert::new(ALERT_GROUP, super::registry::ALERT, super::registry::ALERT + 1),
             grant_seen: inputs.grant_generation,
             // placeholder: the page opens on the sentence of the row it seats, set below
@@ -1546,6 +1571,7 @@ impl RootPage {
                 plaintext: Vec::new(),
                 trace: plx_os::playback_trace::Status::Off,
                 update: update::unknown(),
+                update_check: inputs.update.enabled,
             },
         };
         s.rebuild(directory);
@@ -1569,17 +1595,25 @@ impl RootPage {
         let detail_autoplay = self.inputs.preference::<plx_plex::plex::session::DetailAutoplayPref>();
         let resolution = sess.ui_resolution();
         let resolution_offered = self.inputs.resolution_offered;
+        let update_check_offered = self.inputs.update_check_offered;
+        if self.pending_update_check == Some(self.inputs.update.enabled) {
+            self.pending_update_check = None;
+        }
+        let update_check = self.pending_update_check.unwrap_or(self.inputs.update.enabled);
         let multi_user = sess.home_users.len() > 1;
         self.state.auto_sign_in = auto_sign_in;
         self.state.detail_autoplay = detail_autoplay;
         self.state.language = self.inputs.install_language;
         self.state.under_posters = self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>();
+        self.update_check_offered = update_check_offered;
+        self.state.update_check = update_check;
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
         let form = root_form_with_extension(&RootInputs {
             trace: self.state.trace,
             update_value: update::root_value(&self.state.update),
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-            auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
+            auto_sign_in, detail_autoplay, resolution, resolution_offered,
+            update_check_offered, update_check, language: self.state.language,
             under_posters: self.state.under_posters, library_order: library_order::root_value(directory), plaintext,
         }, self.inputs.extension_menu_row.as_ref());
         let keep = self.form.selected_id().cloned();
@@ -1675,6 +1709,12 @@ impl RootPage {
                 fx.push(Fx::App(AppFx::Preferences(super::registry::PreferenceCmd::AutoSignIn { on, reply })));
                 self.auto_receipt = None;
                 self.pending_auto = Some((on, receipt));
+                self.rebuild(directory);
+            }
+            Action::UpdateCheck => {
+                let on = !self.state.update_check;
+                fx.push(Fx::App(AppFx::Loop(super::registry::LoopReq::SetUpdateCheck(on))));
+                self.pending_update_check = Some(on);
                 self.rebuild(directory);
             }
             Action::Plaintext(ServerMachineId(machine)) => {
@@ -1782,9 +1822,14 @@ impl Machine<InnerHost> for RootPage {
                     self.order_preview.sync(rows, rows.iter().find(|r| r.kind.library().is_some()), cx.views.directory, cx.measure);
                     self.order_preview.step(t.dt());
                 }
+                if self.pending_update_check == Some(self.inputs.update.enabled) {
+                    self.pending_update_check = None;
+                }
                 let key = self.inputs.session_key();
                 let mut landed = self.session_watch != Some(key)
                     || ext_changed
+                    || (self.pending_update_check.is_none() && self.state.update_check != self.inputs.update.enabled)
+                    || self.update_check_offered != self.inputs.update_check_offered
                     || self.state.language != self.inputs.install_language
                     || self.state.under_posters != self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>()
                     || self.state.detail_autoplay != self.inputs.preference::<plx_plex::plex::session::DetailAutoplayPref>();
