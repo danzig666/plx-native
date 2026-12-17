@@ -651,8 +651,9 @@ mod tests {
         assert!(forced.checks);
         assert_eq!(forced.endpoint, "http://127.0.0.1:8080/latest.json");
 
-        assert!(UpdateDriver::boot_init_and_offered("0.10.0", false, None).1);
-        assert!(UpdateDriver::boot_init_and_offered("0.11.0-rc.1", false, None).1);
+        // This fork: no upstream check, so its Settings row is not offered on a stable or RC build either.
+        assert!(!UpdateDriver::boot_init_and_offered("0.10.0", false, None).1);
+        assert!(!UpdateDriver::boot_init_and_offered("0.11.0-rc.1", false, None).1);
         assert!(!UpdateDriver::boot_init_and_offered("0.11.0-nightly-20261217", false, None).1);
         assert!(!UpdateDriver::boot_init_and_offered("0.11.0-dev", false, None).1);
         assert!(!UpdateDriver::boot_init_and_offered("0.10.0", true, None).1);
