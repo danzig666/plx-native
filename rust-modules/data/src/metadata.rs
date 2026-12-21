@@ -254,10 +254,12 @@ pub struct MetadataState {
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
     /// doc.
     skipped: Vec<(MarkerKind, i64)>,
-    /// The item a playback was installed for since the loaded page was read. The page's stream list
-    /// (and the selection flags on it) describes the server BEFORE that playback, which can move
-    /// both — a subtitle downloaded mid-playback is installed and selected on the part — so
-    /// [`cached_playing`] refuses it for this item until a page read after the playback lands.
+    /// The item a playback has STARTED for since the loaded page was read (set by
+    /// `MetadataCmd::MarkPlayed` on engine confirmation, not by `install_playing`). The page's
+    /// stream list (and the selection flags on it) describes the server BEFORE that playback, which
+    /// can move both — a subtitle downloaded mid-playback is installed and selected on the part —
+    /// so [`cached_playing`] and [`preplay_source`] refuse it for this item until a page read
+    /// after the playback lands.
     played_since_load: Option<(plx_plex::plex::ServerId, String)>,
     /// **The one pre-play pick** ([`PreplayPick`]): what the viewer chose in the Audio & Subtitles
     /// panel for an item before it plays, one per file (`part_id`). The resolve snapshots it
@@ -1055,6 +1057,27 @@ impl Stream {
     /// but TrueHD and AC-4 compose the same way). "atmos" is the part that means Atmos.
     pub fn has_atmos(&self) -> bool {
         self.profile.to_ascii_lowercase().contains("atmos")
+    }
+
+    /// Whether this audio stream advertises a DTS-HD extension substream (DTS-HD MA, DTS-HD HRA,
+    /// or DTS:X) rather than core-only DTS (`dts`, `es`, `96/24`, `express`).
+    ///
+    /// Matches explicit HD codec ids (`dtshd`, `dtsma`) or exact lowercase profile tokens split on
+    /// whitespace, `+`, `-`, and `/` (`ma`, `hra`, `dts:x`, `dtsx`, `x`, `hd`) — never a bare
+    /// substring check (which would misclassify e.g. `"main"`). The demuxer still verifies the
+    /// EXSS syncword `0x64 0x58 0x20 0x25` on the packet bytes. See `docs/pms-api.md`.
+    pub fn has_dts_extension(&self) -> bool {
+        let codec = self.codec.to_ascii_lowercase();
+        if matches!(codec.as_str(), "dtshd" | "dtsma") {
+            return true;
+        }
+        if !matches!(codec.as_str(), "dts" | "dca") {
+            return false;
+        }
+        let profile = self.profile.to_ascii_lowercase();
+        profile
+            .split(|c: char| c.is_whitespace() || matches!(c, '+' | '-' | '/'))
+            .any(|tok| matches!(tok, "ma" | "hra" | "dts:x" | "dtsx" | "x" | "hd"))
     }
 }
 
@@ -2398,6 +2421,15 @@ pub fn set_playing_chapters_for_test(state: &mut MetadataState, chapters: Vec<Ch
     state.playing = Some(PlayingItem { chapters, ..PlayingItem::with_subs(Vec::new()) });
 }
 
+/// TEST-ONLY installer for the playing item's server duration (`PlayingItem::duration_ms`), what the HUD
+/// draws the bar against until the backend reports a duration of its own. Crate-global, so callers hold
+/// [`plx_base::testlock::serial`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_playing_duration_for_test(state: &mut MetadataState, duration_ms: Option<u64>) {
+    plx_base::testlock::assert_held("the playing store (set_playing_duration_for_test)");
+    state.playing = Some(PlayingItem { duration_ms, ..PlayingItem::with_subs(Vec::new()) });
+}
+
 /// A compact descriptor of the item currently *playing*, for the in-player Info card. Unlike
 /// `current()` (which stays on the detail page's show/movie), this always describes the playing
 /// **leaf**: an episode carries the show title + SxEy + episode name + its still; a movie carries the
@@ -3073,6 +3105,11 @@ pub struct PlayingItem {
 }
 
 impl PlayingItem {
+    /// [`duration_ms`](Self::duration_ms) in nanoseconds, `None` while unknown.
+    pub fn duration_ns(&self) -> Option<i64> {
+        i64::try_from(self.duration_ms?).ok()?.checked_mul(1_000_000)
+    }
+
     /// **Plan under the viewer's pre-play pick**: the one that is for this item's file, if any
     /// ([`PreplayPick::apply`], the only writer of `sub_choice`).
     pub fn apply_picks(&mut self, picks: &[PreplayPick], part_id: i64) {
@@ -3516,7 +3553,6 @@ fn append_playing_sub(state: &mut MetadataState, sid: plx_plex::plex::ServerId, 
 fn install_playing(state: &mut MetadataState, pt: Option<PlayingItem>) {
     state.skipped.clear(); // a different leaf's markers, so a fresh slate
     if let Some(pt) = &pt {
-        state.played_since_load = Some((pt.sid, pt.rk.clone()));
         plx_base::eventlog::log(&format!(
             "playing item: rk={} audio={} subs={} markers={} chapters={}",
             pt.rk,
@@ -3527,6 +3563,19 @@ fn install_playing(state: &mut MetadataState, pt: Option<PlayingItem>) {
         ));
     }
     state.playing = pt;
+}
+
+/// MAIN THREAD: record that a confirmed playback of `(sid, rk)` has started since the loaded page
+/// was read. Returns whether the marker changed.
+fn mark_played(state: &mut MetadataState, sid: plx_plex::plex::ServerId, rk: String) -> bool {
+    if rk.is_empty() {
+        return false;
+    }
+    if state.played_since_load.as_ref().is_some_and(|(s, r)| plx_plex::plex::same_item((*s, r), (sid, &rk))) {
+        return false;
+    }
+    state.played_since_load = Some((sid, rk));
+    true
 }
 
 // ---- list-position → demuxer-ordinal conversion --------------------------------------------
@@ -4572,6 +4621,7 @@ pub fn run_with_keys(state: &mut MetadataState, adapter: &std::sync::Arc<Metadat
         MetadataCmd::AppendPlayingSub { sid, rk, stream } => append_playing_sub(state, sid, &rk, stream),
         MetadataCmd::PatchTracks { sid, rk, pick } => pick_step(state, PickEvent::Chose { sid, rk: &rk, pick }),
         MetadataCmd::SpendPick { sid, rk, part_id } => pick_step(state, PickEvent::Started { sid, rk: &rk, part_id }),
+        MetadataCmd::MarkPlayed { sid, rk } => mark_played(state, sid, rk),
         MetadataCmd::MarkSkipped(m) => {
             mark_skipped(state, m);
             true
@@ -7288,6 +7338,51 @@ mod alt_runtime_tests {
         }
         for k in ["show", "season", "artist", "album", "collection"] {
             assert!(!has_runtime(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn dts_extension_matches_exact_hd_profile_tokens_only() {
+        let stream = |codec: &str, profile: &str| Stream {
+            codec: codec.into(),
+            profile: profile.into(),
+            ..Stream::default()
+        };
+        for (codec, profile) in [
+            ("dca", "ma"),
+            ("dca", "MA"),
+            ("dca", "hra"),
+            ("dca", "ma + dts:x"),
+            ("dca", "x"),
+            ("dts", "dts-hd ma"),
+            ("dts", "dts-hd hra"),
+            ("dts", "dts-hd ma + dts:x"),
+            ("dts", "dts-hd ma + dts:x imax"),
+            ("dca", "dtsx"),
+            ("dtshd", ""),
+            ("dtsma", ""),
+        ] {
+            assert!(
+                stream(codec, profile).has_dts_extension(),
+                "({codec:?}, {profile:?}) should have DTS-HD extension"
+            );
+        }
+        for (codec, profile) in [
+            ("dca", ""),
+            ("dca", "dts"),
+            ("dca", "es"),
+            ("dca", "dts-es"),
+            ("dca", "96/24"),
+            ("dca", "dts 96/24"),
+            ("dca", "dts express"),
+            ("dca", "main"),
+            ("ac3", "ma"),
+            ("truehd", "ma"),
+        ] {
+            assert!(
+                !stream(codec, profile).has_dts_extension(),
+                "({codec:?}, {profile:?}) must not claim a DTS-HD extension"
+            );
         }
     }
 }

@@ -97,6 +97,10 @@ static SERVICES: Services = Services {
         sink: SINK,
         display_sink: DISPLAY,
         uri_media: LegacyWebosMedia::NONE.uri_media,
+        start_sound_output_watch: LegacyWebosMedia::NONE.start_sound_output_watch,
+        stop_sound_output_watch: LegacyWebosMedia::NONE.stop_sound_output_watch,
+        poll_sound_output: LegacyWebosMedia::NONE.poll_sound_output,
+        kadp_feed_available: LegacyWebosMedia::NONE.kadp_feed_available,
     },
 };
 

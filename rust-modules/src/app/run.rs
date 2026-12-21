@@ -795,6 +795,8 @@ fn hud_model(
     room: plx_appkit::player_hud::RoomAllows,
 ) -> plx_appkit::player_hud::model::HudModel {
     let position_ns = plx_media::player::playpos_ns(ps);
+    // where the viewer is: what the bar shows and the finish time is projected from, so the two agree
+    let intended_ns = plx_media::player::intended_pos_known_ns(ps);
     let playpos_ns = position_ns.unwrap_or(0);
     let duration_ns = plx_media::player::duration_ns(ps);
     let loading = plx_media::player::loading(ps);
@@ -823,7 +825,7 @@ fn hud_model(
         let rate = plx_media::player::effective_playback_rate(ps);
         // The frame's published wall time (a replay has none) gives the second; the zone is read AT THE
         // FINISH (`clock::utc_offset_at`), since a clock change may fall between now and then.
-        wall.and_then(|wall| plx_appkit::player_hud::model::projected_end_clock(wall, position_ns?, duration_ns?, rate, clock::utc_offset_at))
+        wall.and_then(|wall| plx_appkit::player_hud::model::projected_end_clock(wall, intended_ns?, duration_ns?, rate, clock::utc_offset_at))
     } else {
         None
     };
@@ -843,8 +845,10 @@ fn hud_model(
         scrub_ns,
         playpos_ns,
         position_unreported: position_ns.is_none(),
+        intended_ns,
         seek_display_ns: plx_media::player::seek_display_ns(ps).unwrap_or(-1),
         duration_ns: duration_ns.unwrap_or(0),
+        runtime_ns: meta.playing().and_then(plx_data::metadata::PlayingItem::duration_ns).unwrap_or(0),
         loading,
         sub_size: plx_media::route::subtitle_size(),
         sub_position: plx_media::route::subtitle_position(),
@@ -892,13 +896,21 @@ fn publish_product_frame(app: &mut App, was_player: bool) {
         || matches!(app.pages.nav.tabs.stack.pending_dest(), Some(AppArg::Player))
         || plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Idle
         || plx_media::route::play_pending();
-    let update_changed = {
+    let (update_changed, opened, has_offer) = {
         let mut bridge = app.runtime.bridge(&mut app.bridge);
         bridge.update_pump(clock::now(), main_ui, playing);
-        bridge.publish_update()
+        let changed = bridge.publish_update();
+        let opened = bridge.update_poll_open();
+        let has_offer = bridge.update_view().offer.is_some();
+        (changed, opened, has_offer)
     };
     if update_changed {
         app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+    }
+    if let Some(outcome) = opened {
+        if super::update_ui::handle_opened(&mut app.pages, has_offer, main_ui, playing, outcome) {
+            app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+        }
     }
     publish_player_model(app);
 }
@@ -2510,8 +2522,9 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         #[cfg(feature = "play-feed")]
         park_on_decoder_release(app);
         app.adapters.player.sync_request_metrics(&mut app.player.session);
-        // The starts the engine confirmed (`route::settle_route_start`, whichever backend) spend the pick held
-        // for their file: the session has no handle on the metadata owner, so the effect is drained here.
+        // The starts the engine confirmed (`route::settle_route_start`, whichever backend) mark the item
+        // played since page load and spend the pick held for their file: the session has no handle on
+        // the metadata owner, so the effect is drained here.
         plx_media::route::spend_confirmed_picks(&mut app.player.session, app.runtime.metadata_mut());
         // The subtitle registries' colour fact, delivered to the session's readout for the Subtitles
         // menu to read (a field, not a registry): whichever backend plays.
@@ -3710,6 +3723,9 @@ pub(super) fn execute_loop_command(
                     );
                 }
             }
+            plx_screens::registry::LoopReq::OpenUpdate => {
+                super::update_ui::open_update(bridge);
+            }
             plx_screens::registry::LoopReq::OpenExtension(kind) => {
                 super::bridge::dismiss_surfaces(pages);
                 let modal = with_active_extension_loop(|ext, _| ext.is_modal_screen(kind));
@@ -4082,6 +4098,8 @@ impl App {
                 play_queue_id,
                 is_companion,
                 stay_on_miss,
+                version,
+                version_from_link,
             } => {
                 return drain_show_season_hero(
                     &mut self.player.session,
@@ -4098,6 +4116,8 @@ impl App {
                     play_queue_id,
                     is_companion,
                     stay_on_miss,
+                    version,
+                    version_from_link,
                     now_ms,
                 );
             }
@@ -4167,6 +4187,8 @@ pub(crate) fn drain_show_season_hero(
     play_queue_id: Option<i64>,
     is_companion: bool,
     stay_on_miss: bool,
+    version: Option<plx_plex::plex::MediaId>,
+    version_from_link: bool,
     now_ms: u32,
 ) -> bool {
     let sid = if let Some(target) = transient {
@@ -4198,12 +4220,13 @@ pub(crate) fn drain_show_season_hero(
         })
     });
     if cur_matches && !needs_season_load {
+        let version = super::input::link_version_kept(bridge, &expect, version, version_from_link);
         if let Some(resume_ns) = super::playback::request_loaded_hero_with(
             ps,
             bridge.metadata_mut(),
             play_queue_id,
             offset_ns,
-            None,
+            version,
         ) {
             start_playback(ps, pa, resume_ns, Origin::Here, hud_ms, None, pages, bridge);
             return true;
@@ -4240,6 +4263,12 @@ pub(crate) fn drain_show_season_hero(
             hud_ms,
             now_ms,
         )
+    };
+    // The resumed wait carries the version the parked one did, checked the same way.
+    let await_wait = if version_from_link {
+        await_wait.with_link_version(version)
+    } else {
+        await_wait.with_version(version)
     };
     *menu_play_await = Some(await_wait);
     true
@@ -4441,7 +4470,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
                     // landing the resolve itself refused, which never reaches this branch).
                     #[cfg(feature = "play-feed")]
                     if plx_media::route::is_preview(&app.player.session)
-                        && !plx_media::player::preview::expects_landing()
+                        && !plx_media::player::preview::accept_landing()
                     {
                         let prior = super::playback::snapshot_session_sids(&app.player.session);
                         if let Some(transaction) = plx_media::route::pending_route_start() {
@@ -5861,6 +5890,28 @@ pub(in crate::app) mod lifecycle_regression_tests {
         app.running = true;
         unsafe { drain_sdl(&mut app, &mut fr) };
         assert!(!app.running, "the delivered quit ended the loop");
+    }
+
+    /// **The bar has a length before the backend reports one.** The Feed learns the duration only from
+    /// the demuxer, after the resolve and the Load, so a resume drew its bar at 0 for that whole stretch; the
+    /// server's runtime for the played item (`PlayingItem::duration_ms`, the value the URI backend starts
+    /// from) gives the bar its length until the backend's own arrives, which then wins. A seek, which acts
+    /// on the duration, still waits for the backend's.
+    #[test]
+    fn the_bar_takes_the_servers_duration_until_the_backend_reports_its_own() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(attempt, plx_media::player::attempt_view::Backend::Feed);
+        plx_data::metadata::set_playing_duration_for_test(app.runtime.metadata_mut().state_mut(), Some(1_500_000));
+        let model = |app: &App| hud_model(&app.player.session, app.runtime.metadata_view(), false, false, None,
+            plx_appkit::player_hud::RoomAllows::ALL);
+        assert_eq!(model(&app).bar_duration_ns(), 1_500_000_000_000, "no backend duration yet: the server's");
+        assert_eq!(model(&app).duration_ns, 0, "a seek still waits for the backend's own");
+        assert!(app.player.session.ingest_attempt_facts(attempt, plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts { duration_ns: Some(1_499_000_000_000), ..Default::default() }));
+        assert_eq!(model(&app).bar_duration_ns(), 1_499_000_000_000, "the backend's own duration wins once reported");
+        plx_data::metadata::set_playing_duration_for_test(app.runtime.metadata_mut().state_mut(), None);
     }
 
     fn frame(app: &mut App, now: u32) {
@@ -8045,6 +8096,165 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(request_local_erasure(&mut app.rec, &mut app.runtime.bridge(&mut app.bridge), &mut app.pages));
         assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.offer.is_none());
         assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.enabled);
+    }
+
+    #[test]
+    fn open_update_launches_silently_on_launched_and_presents_alert_panel_on_absent_or_unsupported() {
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy};
+        use plx_net::net::{RequestFailure, Resp};
+        use plx_os::tv::updater::Opened;
+
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn noop_toast(_msg: &str) {}
+        fn open_launched() -> Opened { Opened::Launched }
+        fn open_unsupported() -> Opened { Opened::Unsupported }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-open");
+        _sess.seated("", "acct");
+
+        let mut app = app();
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            Init {
+                current: AppVersion::parse("0.11.0").unwrap(),
+                policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+            },
+            Vec::new(),
+            true,
+            get_feed,
+            noop_toast,
+        )
+        .with_opener(open_launched);
+
+        let run_open = |app: &mut App| {
+            let App {
+                runtime, bridge, pages, player, adapters, menu_play_await, repause_at,
+                refresh_hubs, ptr, rec, boot_initial, theme_music, ..
+            } = app;
+            let mut b = runtime.bridge(bridge);
+            let mut res = super::super::content::CommandResources {
+                player, adapters, menu_play_await, playback: &mut super::super::playback::LivePlaybackResources,
+                repause_at, refresh_hubs, ptr, rec, boot_initial, theme_music,
+            };
+            execute_loop_command(plx_screens::registry::LoopReq::OpenUpdate, pages, &mut b, &mut res)
+        };
+
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 16);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 32);
+        publish_product_frame(&mut app, false);
+
+        run_open(&mut app);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 48);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "Launched opens HBC without fallback panel");
+
+        app.runtime.update.driver = std::mem::replace(
+            &mut app.runtime.update.driver,
+            crate::app::adapters::update::UpdateDriver::disabled(),
+        )
+        .with_opener(open_unsupported);
+
+        run_open(&mut app);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 64);
+        assert!(super::super::bridge::update_panel_up(&app.pages), "Unsupported presents fallback UpdatePanel");
+        assert!(
+            app.pages.nav.modals.surfaces.iter().any(|s| {
+                matches!(s.entry.arg, AppArg::UpdatePanel)
+                    && matches!(s.style, plx_ui::containers::modal::Style::Alert)
+            }),
+            "UpdatePanel must mount as Style::Alert"
+        );
+    }
+
+    #[test]
+    fn open_update_is_single_flight_and_skips_panel_if_playback_starts_or_offer_disappears() {
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy};
+        use plx_net::net::{RequestFailure, Resp};
+        use plx_os::tv::updater::Opened;
+
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn noop_toast(_msg: &str) {}
+        fn open_absent() -> Opened { Opened::Absent }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-open-guards");
+        _sess.seated("", "acct");
+
+        let mut app = app();
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            Init {
+                current: AppVersion::parse("0.11.0").unwrap(),
+                policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+            },
+            Vec::new(),
+            true,
+            get_feed,
+            noop_toast,
+        )
+        .with_opener(open_absent);
+
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 16);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 32);
+        publish_product_frame(&mut app, false);
+
+        // If playback starts while open is in flight, fallback panel does not interrupt Player.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.runtime.update.driver.park_pending_open_for_test(rx);
+        assert!(!app.runtime.update.driver.request_open(), "single-flight rejects duplicate request");
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Player);
+        frame(&mut app, 48);
+        tx.send(Opened::Absent).unwrap();
+        publish_product_frame(&mut app, true);
+        frame(&mut app, 64);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "panel skipped during playback");
+
+        // If the offer disappears before open settles, fallback panel is skipped.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 80);
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        app.runtime.update.driver.park_pending_open_for_test(rx2);
+        app.runtime.bridge(&mut app.bridge).update_set_enabled(false);
+        tx2.send(Opened::Unsupported).unwrap();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 96);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "panel skipped once offer disappeared");
+
+        // Re-enable, land offer, and confirm double open mounts only one panel.
+        app.runtime.bridge(&mut app.bridge).update_set_enabled(true);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 112);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 128);
+        let _ = app.runtime.bridge(&mut app.bridge).update_request_open();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 144);
+        let count_panels = |app: &App| {
+            app.pages.nav.modals.surfaces.iter().filter(|s| matches!(s.entry.arg, AppArg::UpdatePanel)).count()
+        };
+        assert_eq!(count_panels(&app), 1);
+        let _ = app.runtime.bridge(&mut app.bridge).update_request_open();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 160);
+        assert_eq!(count_panels(&app), 1, "already open UpdatePanel never stacks a second copy");
     }
 
     #[test]
@@ -11924,6 +12134,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(!plx_media::route::url(&rig.app.player.session).is_empty(), "setup: the plan landed playable");
         loop_tick(&mut rig, 16);
         assert_eq!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1"), [off], "a landed plan has not started");
+        assert!(rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "a landed plan has not started");
         let transaction = plx_media::route::begin_route_start().unwrap();
         assert!(plx_media::route::prepare_route_start(transaction));
         let attempt = plx_media::route::claim_route_start_attempt(transaction).unwrap();
@@ -11931,8 +12142,10 @@ pub(in crate::app) mod lifecycle_regression_tests {
             &mut rig.app.player.session, attempt, plx_media::route::RouteStartResult::Started,
         ));
         assert_eq!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1"), [off], "the drain is the loop's, next tick");
+        assert!(rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "the drain is the loop's, next tick");
         loop_tick(&mut rig, 32);
         assert!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1").is_empty(), "the confirmed start spent the pick");
+        assert!(!rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "the confirmed start marked the item played");
     }
 
     #[test]

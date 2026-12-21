@@ -164,6 +164,21 @@ pub const APP_DECODED: &[AppDecoded] = &[
     AppDecoded { id: "truehd", codecs: &["truehd"], decoders: &["truehd"], lossy: true, measured: None },
 ];
 
+/// Receiver passthrough admission granted for the current playback attempt (set in the resolve
+/// job before `build_stream`, never mutating `Caps::audio`/`audio_channels`/`app_lossy*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReceiverAdmission {
+    /// Admit 48 kHz DTS (up to 8 channels) for Feed Auto direct play as IEC 61937 DTS 5.1 core.
+    pub dts_core: bool,
+    /// Admit DTS-HD/DTS:X (48/96/192 kHz, up to 8 channels) and TrueHD (up to 8 channels) for
+    /// Feed Auto direct play over eARC via `KADP_AUDIO_FeedRenderer` carrier substitution.
+    pub hbr: bool,
+}
+
+impl ReceiverAdmission {
+    pub const NONE: Self = Self { dts_core: false, hbr: false };
+}
+
 /// Which lossy [`APP_DECODED`] rows a [`Caps`] value may decode in the app.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppLossy {
@@ -779,6 +794,10 @@ pub struct Caps {
     /// Keeps URI Original DTS playback enabled on patched sets even when `tv.model.edidType` was
     /// not overridden in `factorydb.json` (#1567, #1064).
     pub dts_restored: bool,
+    /// Dedicated receiver passthrough admission for this attempt (never mutates `audio` or
+    /// `audio_channels`). Consulted only in Feed's Auto direct-play predicate and MDE's
+    /// direct-play-only profile (`profile_for`).
+    pub receiver: ReceiverAdmission,
 }
 
 impl Caps {
@@ -806,7 +825,51 @@ impl Caps {
             dv_first_picture: DvFirstPicture::AnyIrap,
             dv_matroska: false,
             dts_restored: false,
+            receiver: ReceiverAdmission::NONE,
         }
+    }
+
+    /// Return a copy with receiver passthrough admission `receiver`.
+    pub fn with_receiver_admission(mut self, receiver: ReceiverAdmission) -> Caps {
+        self.receiver = receiver;
+        self
+    }
+
+    /// Return a copy with receiver passthrough admission stripped.
+    pub fn without_receiver_admission(mut self) -> Caps {
+        self.receiver = ReceiverAdmission::NONE;
+        self
+    }
+
+    /// Whether receiver passthrough admits `(codec, channels, sample_rate, dts_extension)` for
+    /// Feed Auto direct play. Never consulted for Force Direct Play, URI originals, or
+    /// transcode/remux targets.
+    pub fn receiver_takes(
+        &self,
+        codec: &str,
+        channels: i64,
+        sample_rate: i64,
+        dts_extension: bool,
+    ) -> bool {
+        let channels_ok = (0..=i64::from(DTS_HD_CHANNELS)).contains(&channels);
+        if !channels_ok {
+            return false;
+        }
+        let id = audio_codec_id(codec);
+        if self.receiver.hbr {
+            if id == "truehd" {
+                return true;
+            }
+            if id == "dts"
+                && dts_extension
+                && matches!(sample_rate, 48_000 | 96_000 | 192_000)
+            {
+                return true;
+            }
+        }
+        self.receiver.dts_core
+            && id == "dts"
+            && sample_rate == i64::from(AUDIO_RATE_CEILING)
     }
 
     /// The most Opus channels the profile asks the server for: this value's Opus row, else Auto's
@@ -1233,7 +1296,7 @@ pub fn audio_codec_id(codec: &str) -> Cow<'_, str> {
         return Cow::Owned(audio_codec_id(&codec.to_ascii_lowercase()).into_owned());
     }
     match codec {
-        "dca" => Cow::Borrowed("dts"),
+        "dca" | "dtshd" | "dtsma" => Cow::Borrowed("dts"),
         "ec-3" => Cow::Borrowed("eac3"),
         // Every LPCM flavour the bundled FFmpeg decodes is one codec to the planner: PMS names the
         // media's `pcm` and the stream's `pcm_s16le`, `pcm_s24le`, … The flavour is the demuxer's
@@ -1437,6 +1500,7 @@ fn parse(s: &str) -> Option<Caps> {
         dv_first_picture: DvFirstPicture::AnyIrap,
         dv_matroska: false,
         dts_restored,
+        receiver: ReceiverAdmission::NONE,
     })
 }
 
@@ -3355,5 +3419,50 @@ mod tests {
         let (restored_caps, measured) = read_caps(&files);
         assert!(measured);
         assert!(restored_caps.dts_restored);
+    }
+
+    #[test]
+    fn receiver_admission_takes_admitted_tracks_and_never_mutates_caps_audio() {
+        let base = Caps::assumed();
+        assert!(!base.audio_has("dts"));
+        assert!(!base.receiver_takes("dts", 6, 48_000, false));
+        assert!(!base.receiver_takes("truehd", 8, 48_000, false));
+
+        let core = base
+            .clone()
+            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+        assert_eq!(core.audio, base.audio, "Caps::audio must not be mutated");
+        assert_eq!(core.audio_channels, base.audio_channels, "Caps::audio_channels must not be mutated");
+        assert_eq!(core.app_lossy_in_force, base.app_lossy_in_force);
+        assert!(!core.native_audio_track("dts", 6, 48_000, false));
+        assert!(core.receiver_takes("dts", 6, 48_000, false));
+        assert!(core.receiver_takes("dca", 8, 48_000, true));
+        assert!(!core.receiver_takes("dts", 6, 44_100, false));
+        assert!(!core.receiver_takes("dts", 6, 96_000, true));
+        assert!(!core.receiver_takes("dts", 10, 48_000, false));
+        assert!(!core.receiver_takes("truehd", 8, 48_000, false));
+        assert!(!core.receiver_takes("ac3", 6, 48_000, false));
+
+        let hbr = base
+            .clone()
+            .with_receiver_admission(ReceiverAdmission { dts_core: false, hbr: true });
+        assert_eq!(hbr.audio, base.audio, "Caps::audio must not be mutated");
+        assert!(hbr.receiver_takes("truehd", 8, 48_000, false));
+        assert!(hbr.receiver_takes("truehd", 6, 96_000, false));
+        assert!(!hbr.receiver_takes("truehd", 10, 48_000, false));
+        assert!(hbr.receiver_takes("dca", 8, 96_000, true));
+        assert!(hbr.receiver_takes("dts", 8, 192_000, true));
+        assert!(hbr.receiver_takes("dtshd", 8, 96_000, true));
+        assert!(hbr.receiver_takes("dtsma", 8, 48_000, true));
+        assert_eq!(audio_codec_id("dtshd"), "dts");
+        assert_eq!(audio_codec_id("DTSMA"), "dts");
+        assert!(!hbr.receiver_takes("dca", 8, 96_000, false), "96 kHz plain DTS without EXSS stays refused");
+        assert!(!hbr.receiver_takes("dca", 6, 48_000, false), "plain 48 kHz DTS is not admitted when dts_core is off (#1784)");
+        assert!(!hbr.receiver_takes("ac3", 6, 48_000, false));
+
+        let stripped = hbr.without_receiver_admission();
+        assert_eq!(stripped, base);
+        assert!(!stripped.receiver_takes("dts", 6, 48_000, true));
+        assert!(!stripped.receiver_takes("truehd", 8, 48_000, false));
     }
 }

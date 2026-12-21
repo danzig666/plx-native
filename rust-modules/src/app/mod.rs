@@ -198,6 +198,10 @@ pub(crate) enum PendingExtensionPlay {
         play_queue_id: Option<i64>,
         is_companion: bool,
         stay_on_miss: bool,
+        /// The wait's version, and whether a launch link named it (`media`): a link's is held to
+        /// the item once it has loaded, as `input::menu_play_tick` holds it.
+        version: Option<plx_plex::plex::MediaId>,
+        version_from_link: bool,
     },
     QueueRow {
         row: plx_plex::plex::QueueRow,
@@ -243,6 +247,7 @@ pub(crate) mod content;
 pub(crate) mod deeplink;
 pub(crate) mod reread;
 pub(crate) mod theme_music;
+pub(crate) mod update_ui;
 pub(crate) mod watch_party;
 pub(crate) mod watch_party_feed;
 pub(crate) mod watch_party_follow;
