@@ -1,0 +1,24 @@
+{
+  "packages": [
+    {
+      "id": "com.beb.plxnative",
+      "title": "PlxNative (danzig666 fork)",
+      "shortDescription": "Native Plex client with this fork's extras: a player clock, a media line and Magic Remote scrolling. Replaces PlxNative.",
+      "iconUri": "https://raw.githubusercontent.com/danzig666/plx-native/homebrew/largeIcon.png",
+      "manifest": {
+        "id": "com.beb.plxnative",
+        "version": "0.11.36",
+        "type": "native",
+        "title": "PlxNative",
+        "iconUri": "https://raw.githubusercontent.com/danzig666/plx-native/homebrew/largeIcon.png",
+        "sourceUrl": "https://github.com/danzig666/plx-native",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/danzig666/plx-native/releases/download/v0.11.0-fork.36/com.beb.plxnative_0.11.36_arm.ipk",
+        "ipkHash": {
+          "sha256": "5bd09f36c75da8b89aa2b71a4a00a957fffa31242075392a7661cba80f645f38"
+        },
+        "ipkSize": 24463320
+      }
+    }
+  ]
+}
