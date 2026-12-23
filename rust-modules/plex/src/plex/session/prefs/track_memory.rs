@@ -114,7 +114,7 @@ pub enum SubtitleMemo {
     },
 }
 
-/// **One show's remembered picks for one profile**, keyed by `(machine_id, show_rk)`. Either half
+/// **One show's (or, in this fork, one film's) remembered picks for one profile**, keyed by `(machine_id, show_rk)`. Either half
 /// may be absent: it was never picked, and a pick of one half merges into the other through
 /// `upsert_with` (the closure sees the entry the list holds NOW).
 ///
@@ -125,7 +125,7 @@ pub enum SubtitleMemo {
 #[serde(try_from = "TrackMemoryEntryWire")]
 pub struct TrackMemoryEntry {
     pub machine_id: String,
-    /// The show's `ratingKey` (the grandparent of an episode).
+    /// The show's `ratingKey` (the grandparent of an episode), or a film's own.
     pub show_rk: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioMemo>,

@@ -50,12 +50,21 @@ use super::plan::drawable_embedded;
 /// Why a record matched no track: the log's `no match (<reason>)`.
 pub(super) type Miss = &'static str;
 
-/// **The show a playing item's picks belong to**: track memory is kept per episode of a known show,
-/// so a movie, a trailer, an item of no type or an episode the server placed in no show has none.
+/// **What a playing item's picks are remembered under**: an episode's show, so the next episode reads
+/// them, and (this fork) a movie's own `ratingKey`, so resuming the film reads them. A movie's pick
+/// used to live only in the server's selection, which the plan ignores when the picked track is the
+/// file's default, so a resumed film fell back to the account's language. A trailer, a track, an item
+/// of no type or an episode the server placed in no show has none. Both are `ratingKey`s of one
+/// server, so a film's key is never a show's.
 /// The one predicate of the read side (`plan::memory::show_memory`) and the write
 /// (`decision::memory::remember_track_pick`), so what is written is exactly what a later resolve can read.
-pub(super) fn memory_show<'a>(kind: &str, show_rk: &'a str) -> Option<&'a str> {
-    (kind == "episode" && !show_rk.is_empty()).then_some(show_rk)
+pub(super) fn memory_key<'a>(kind: &str, rk: &'a str, show_rk: &'a str) -> Option<&'a str> {
+    match kind {
+        "episode" => Some(show_rk),
+        "movie" => Some(rk),
+        _ => None,
+    }
+    .filter(|key| !key.is_empty())
 }
 
 /// **Did a subtitle pick change what is shown?** The one rule of the menu's memo gate and the

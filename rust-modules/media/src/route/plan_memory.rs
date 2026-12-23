@@ -10,14 +10,14 @@
 //!   subtitle the ladder chose to draw ([`memory_subtitle_id`]).
 
 use super::*;
-use super::super::track_memory::memory_show;
+use super::super::track_memory::memory_key;
 
-/// The profile's remembered picks for the show being played, for an episode of a known show only.
+/// The profile's remembered picks for what is being played: the episode's show, or the film itself ([`memory_key`]).
 /// `memory` is the env's capture, already filtered to this server and empty for a known retry.
 pub(super) fn show_memory<'a>(
     memory: &'a [TrackMemoryEntry], playing: &plx_data::metadata::PlayingItem,
 ) -> Option<&'a TrackMemoryEntry> {
-    memory_show(&playing.kind, &playing.show_rk).and_then(|show| memory.iter().find(|e| e.show_rk == show))
+    memory_key(&playing.kind, &playing.rk, &playing.show_rk).and_then(|key| memory.iter().find(|e| e.show_rk == key))
 }
 
 /// The remembered subtitle [`pick_subtitle`] actually consulted: none for this playback's own pick
@@ -41,6 +41,9 @@ pub(super) fn landed_sub_mode(decision: Option<&SubDecision>, consulted: Option<
     let of_pick = || SubMode::of_stream(decision.and_then(|d| d.pick).map_or(0, |(id, _)| id));
     if env.subtitle_override.is_some() {
         return if env.sub_mode == SubMode::ForcedOnly { SubMode::ForcedOnly } else { of_pick() };
+    }
+    if decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced) {
+        return SubMode::ForcedOnly;
     }
     match (decision, consulted) {
         (Some(d), Some(SubtitleMemo::ForcedOnly { .. })) if d.source == SubPickSource::Memory => SubMode::ForcedOnly,

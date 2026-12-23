@@ -13,6 +13,7 @@ pub struct ExpectAsk {
     pub part_id: i64,
     item: PlayingItem,
     memory: Vec<TrackMemoryEntry>,
+    automatic_forced: bool,
 }
 
 /// MAIN THREAD: the ask for the panel's item, `None` when its file has no part to name.
@@ -41,7 +42,8 @@ pub fn expect_ask(tracks: &PreplayTracks) -> Option<ExpectAsk> {
         sub_choice: SubPick::Server,
         versions: Vec::new(),
     };
-    Some(ExpectAsk { part_id, item, memory: super::decision::track_memory_for(tracks.sid) })
+    Some(ExpectAsk { part_id, item, memory: super::decision::track_memory_for(tracks.sid),
+        automatic_forced: super::automatic_forced_subtitles() })
 }
 
 /// WORKER: the tracks a start of the asked file plays with no pick.
@@ -55,7 +57,8 @@ pub fn expected_tracks(ask: &ExpectAsk, client: &plx_plex::plex::Client) -> Expe
         Some(p) => (p.language.as_deref(), Some((p.subtitle_language.as_deref(), p.subtitle_mode, p.subtitle_forced))),
         None => (None, None),
     };
-    let inputs = super::ExpectInputs { show: &show, account_audio: audio, account_subs: subs, memory: &ask.memory };
+    let inputs = super::ExpectInputs { show: &show, account_audio: audio, account_subs: subs,
+        automatic_forced: ask.automatic_forced, memory: &ask.memory };
     let (audio_sid, sub_sid) = super::expected_choice(&ask.item, &inputs);
     plx_base::eventlog::log(&format!(
         "preplay: a start would play audio {audio_sid}, subtitle {sub_sid} (show audio {}, subtitle {}, mode {}; account audio {})",

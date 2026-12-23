@@ -12,6 +12,8 @@ pub struct ExpectInputs<'a> {
     pub account_audio: Option<&'a str>,
     /// The account's subtitle language, mode and forced rule.
     pub account_subs: Option<(Option<&'a str>, i64, i64)>,
+    /// The profile's own "Forced subtitles by audio" setting.
+    pub automatic_forced: bool,
     /// The profile's remembered picks on the item's server ([`show_memory`] finds the show's).
     pub memory: &'a [TrackMemoryEntry],
 }
@@ -26,9 +28,8 @@ pub fn expected_choice(item: &plx_data::metadata::PlayingItem, inputs: &ExpectIn
     let prefs = AudioLangPrefs { remembered, ..AudioLangPrefs::new(inputs.show.audio.as_deref(), inputs.account_audio) };
     let audio_sid = encode_audio_id(false, 0, 0, tracks, prefs);
     let audio_lang = tracks.iter().find(|s| s.id == audio_sid).map(|s| s.lang_code.clone()).unwrap_or_default();
-    let account = inputs.account_subs
-        .map(|(language, mode, forced)| SubtitleLangPrefs { language, mode, forced })
-        .unwrap_or_default();
+    let (language, mode, forced) = inputs.account_subs.unwrap_or((None, 0, 0));
+    let account = SubtitleLangPrefs { language, mode, forced, automatic_forced: inputs.automatic_forced };
     let sub = pick_subtitle(item, inputs.show, account, &audio_lang, None, entry.and_then(|e| e.subtitle.as_ref()));
     (audio_sid, sub.pick.map_or(0, |(id, _)| id))
 }

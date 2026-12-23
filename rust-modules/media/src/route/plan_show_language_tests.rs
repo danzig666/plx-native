@@ -163,11 +163,42 @@ fn the_panel_expects_what_a_start_plays() {
     let mut item = episode(vec![text_sub(5, "eng")]);
     item.audio = vec![audio(1, "hun", true, true), audio(2, "eng", false, false)];
     let unset = ShowLangPrefs::default();
-    let account = ExpectInputs { show: &unset, account_audio: Some("en"), account_subs: Some((Some("en"), 2, 0)), memory: &[] };
+    let account = ExpectInputs { show: &unset, account_audio: Some("en"), account_subs: Some((Some("en"), 2, 0)), automatic_forced: false, memory: &[] };
     assert_eq!(expected_choice(&item, &account), (2, 5), "the account's English and its subtitles");
     let set = ShowLangPrefs { audio: Some("hu-HU".into()), subtitle: None, subtitle_mode: 0 };
     let show = ExpectInputs { show: &set, ..account };
     assert_eq!(expected_choice(&item, &show), (1, 0), "the show's Hungarian, subtitles off");
-    let nobody = ExpectInputs { show: &unset, account_audio: None, account_subs: None, memory: &[] };
+    let nobody = ExpectInputs { show: &unset, account_audio: None, account_subs: None, automatic_forced: false, memory: &[] };
     assert_eq!(expected_choice(&item, &nobody), (1, 0), "no rule: the file's default, no subtitle");
+}
+
+/// The report (2026-12-23): a film's audio was switched to Hungarian while it played, and resuming it from
+/// Continue Watching came back in the account's English. The Hungarian dub is the file's default, so the
+/// server's selection of it says nothing; the film's own remembered pick does, and the Off beside it.
+#[test]
+fn a_resumed_film_keeps_the_tracks_picked_while_it_played() {
+    let mut film = PlayingItem { kind: "movie".into(), rk: "film-1".into(), ..PlayingItem::with_subs(vec![text_sub(5, "eng")]) };
+    film.audio = vec![audio(1, "hun", true, true), audio(2, "eng", false, false)];
+    let hungarian = crate::route::memo_of_audio(&film.audio, 0);
+    let unset = ShowLangPrefs::default();
+    let english = |memory| ExpectInputs { show: &unset, account_audio: Some("en"), account_subs: Some((Some("en"), 2, 0)),
+        automatic_forced: false, memory };
+    assert_eq!(expected_choice(&film, &english(&[])), (2, 5), "control: nothing picked, the account decides");
+    let picked = [TrackMemoryEntry::new("machine", "film-1", hungarian, Some(SubtitleMemo::Off))];
+    assert_eq!(expected_choice(&film, &english(&picked)), (1, 0), "Hungarian and no subtitle, as it was left");
+    film.rk = "film-2".into();
+    assert_eq!(expected_choice(&film, &english(&picked)), (2, 5), "another film does not take them");
+}
+
+/// "Forced subtitles by audio" ranks below a show's own subtitle settings, and the panel knows of it.
+#[test]
+fn forced_subtitles_by_audio_follow_the_show_and_reach_the_panel() {
+    let forced = Stream { forced: true, ..text_sub(6, "hun") };
+    let mut item = episode(vec![text_sub(5, "eng"), forced]);
+    item.audio = vec![audio(1, "hun", true, true)];
+    let unset = ShowLangPrefs::default();
+    let on = ExpectInputs { show: &unset, account_audio: None, account_subs: Some((Some("en"), 2, 0)), automatic_forced: true, memory: &[] };
+    assert_eq!(expected_choice(&item, &on), (1, 6), "the forced track of the audio that plays");
+    let manual = show_subs(None, 0);
+    assert_eq!(expected_choice(&item, &ExpectInputs { show: &manual, ..on }), (1, 0), "the show says none");
 }

@@ -19,7 +19,7 @@
 use super::*;
 use plx_plex::plex::session::prefs::{AudioMemo, SubtitleMemo, TrackMemoryEntry};
 use plx_plex::plex::session::{SubtitleOffsetEntry, VersionChoiceEntry};
-use super::super::track_memory::{forced_only_shown, memory_show, rematch_with_names, subtitle_pick_changed};
+use super::super::track_memory::{forced_only_shown, memory_key, rematch_with_names, subtitle_pick_changed};
 
 /// **Whose memory this is**: the active profile's key and the machine id of `sid`'s server, the two
 /// halves of every key of the memory door. `None` until the server is registered and has said its
@@ -350,9 +350,9 @@ enum TrackPick {
     Subtitle(SubtitleMemo),
 }
 
-/// **Remember a track pick for the playing show: the track memory's one write.** Gated by the
-/// same predicate the read side applies ([`memory_show`]: an `episode` with a known show),
-/// so what is written is exactly what a later resolve can read; a movie, a trailer or an item the
+/// **Remember a track pick for the playing show or film: the track memory's one write.** Gated by the
+/// same predicate the read side applies ([`memory_key`]: an `episode` with a known show, or a `movie`),
+/// so what is written is exactly what a later resolve can read; a trailer or an episode the
 /// server did not place in a show writes nothing. The seat and the tenure are `remember`'s to
 /// refuse: nothing is written for a run that seated nobody (a dev token), and a refused write
 /// leaves the mirror as it was.
@@ -361,13 +361,13 @@ enum TrackPick {
 /// and against the file's entry when the queued write runs): an audio pick must not erase the
 /// subtitle the viewer chose a minute ago, nor the other way round.
 fn remember_track_pick(ps: &PlaybackSession, pick: TrackPick) -> bool {
-    remember_show_pick(cur_sid(ps), cur_kind(ps), cur_show_rk(ps), pick)
+    remember_item_pick(cur_sid(ps), cur_kind(ps), &ps.cur_rk, cur_show_rk(ps), pick)
 }
 
-/// [`remember_track_pick`]'s write, session-free: the item is named by its server, Plex type and
+/// [`remember_track_pick`]'s write, session-free: the item is named by its server, Plex type, key and
 /// show, which is all the memory's key reads. The before-playback picker has no session yet.
-fn remember_show_pick(sid: ServerId, kind: &str, show_rk: &str, pick: TrackPick) -> bool {
-    let Some(show) = memory_show(kind, show_rk) else {
+fn remember_item_pick(sid: ServerId, kind: &str, rk: &str, show_rk: &str, pick: TrackPick) -> bool {
+    let Some(show) = memory_key(kind, rk, show_rk) else {
         return false;
     };
     let Some((user, machine_id)) = memory_scope(sid) else {
@@ -457,6 +457,9 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     memo: Option<SubtitleMemo>, app_draws: bool) {
     let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id,
         ps.sub_mode == SubMode::ForcedOnly);
+    if stream_id != ps.cur_sub_sid {
+        crate::player::set_subtitle_offset(0);
+    }
     ps.sub_mode = SubMode::of_stream(stream_id);
     ps.cur_sub_sid = stream_id;
     if let Some(source) = ps.source_selection.as_mut() {
@@ -467,6 +470,31 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     // A driver whose pipeline draws the subtitle leaves the app nothing to draw; one that hands its cues over
     // (`UriDriver::delivers_captions`) has the app draw the embedded track at `ordinal`.
     ps.cur_sub_client_drawable = app_draws && stream_id > 0 && ordinal >= 0;
+    ps.cur_memory_note = false;
+    queue_session_subtitle(ps);
+    if let Some(memo) = memo.filter(|_| changed) {
+        remember_track_pick(ps, TrackPick::Subtitle(memo));
+    }
+}
+
+/// A caption-delivering URI driver confirmed turning its embedded subtitle track off so the app
+/// can draw an external PMS sidecar (`stream_id > 0`) via `player::sidecar`. Updates the route
+/// projection, selection PUT, and show track memory without scheduling a Feed demux reload or a
+/// server conversion.
+pub fn confirm_uri_sidecar_pick(ps: &mut PlaybackSession, stream_id: i64, memo: Option<SubtitleMemo>) {
+    let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id,
+        ps.sub_mode == SubMode::ForcedOnly);
+    if stream_id != ps.cur_sub_sid {
+        crate::player::set_subtitle_offset(0);
+    }
+    ps.sub_mode = SubMode::Track;
+    ps.cur_sub_sid = stream_id;
+    if let Some(source) = ps.source_selection.as_mut() {
+        source.subtitle_sid = stream_id;
+    }
+    ps.cur_sub_ordinal = -1;
+    ps.cur_sub_sidecar = true;
+    ps.cur_sub_client_drawable = true;
     ps.cur_memory_note = false;
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
@@ -612,7 +640,8 @@ pub(super) fn follow_audio_with_forced_only(ps: &mut PlaybackSession, audio_sid:
     let Some(ctx) = ps.track_ctx.as_ref() else { return };
     let shown = forced_only_shown(&ctx.subs, ps.container_names(), ctx.audio_lang_of(audio_sid), &ctx.forced_lang);
     if shown.id != ps.cur_sub_sid {
-        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, true);
+        // Updating the Part's subtitle selection can discard a download on PMS.
+        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, !external_on_part(&ctx.subs));
     }
 }
 
@@ -713,8 +742,10 @@ pub fn remember_version_that_played(ps: &mut PlaybackSession) {
 /// chose, none of it read from a session (there is none yet).
 pub struct PreplayItem<'a> {
     pub sid: ServerId,
-    /// The Plex type (`movie`, `episode`) and, for an episode, its show: the track memory's key.
+    /// The Plex type (`movie`, `episode`), the item's own key and, for an episode, its show: what the
+    /// track memory's key is made of.
     pub kind: &'a str,
+    pub rk: &'a str,
     pub show_rk: &'a str,
     /// The part the selection PUT addresses.
     pub part_id: i64,
@@ -724,7 +755,7 @@ impl<'a> PreplayItem<'a> {
     /// The picker's item as the loaded page names it ([`plx_data::metadata::PreplayTracks`]); the part
     /// id is the number in the part key (`/library/parts/{id}/..`), `0` when it names none.
     pub fn of(tracks: &'a plx_data::metadata::PreplayTracks) -> Self {
-        Self { sid: tracks.sid, kind: &tracks.kind, show_rk: &tracks.show_rk, part_id: part_id_of(&tracks.part) }
+        Self { sid: tracks.sid, kind: &tracks.kind, rk: &tracks.rk, show_rk: &tracks.show_rk, part_id: part_id_of(&tracks.part) }
     }
 }
 
@@ -735,7 +766,7 @@ impl<'a> PreplayItem<'a> {
 ///   erases the other half;
 /// * the show's track memory for an episode (descriptors the plan's subtitle ladder ranks above
 ///   the server's selection, so the memory must carry the pick or the first start would plan the
-///   old track). A movie has no show and writes no memory.
+///   old track). A movie's pick is remembered for the movie.
 ///
 /// `audio_sid` / `subtitle_sid` are the stream ids the start should land on (`0` = subtitles Off);
 /// a memo is `Some` only for the half the viewer changed. Returns whether the PUT was queued.
@@ -751,10 +782,10 @@ pub fn commit_preplay_pick(
     }
     queue_put_selection(item.sid, item.part_id, audio_sid, subtitle_sid);
     if let Some(memo) = audio {
-        remember_show_pick(item.sid, item.kind, item.show_rk, TrackPick::Audio(memo));
+        remember_item_pick(item.sid, item.kind, item.rk, item.show_rk, TrackPick::Audio(memo));
     }
     if let Some(memo) = subtitle {
-        remember_show_pick(item.sid, item.kind, item.show_rk, TrackPick::Subtitle(memo));
+        remember_item_pick(item.sid, item.kind, item.rk, item.show_rk, TrackPick::Subtitle(memo));
     }
     true
 }
