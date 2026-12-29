@@ -29,6 +29,7 @@ With **Direct Play: Auto** (the default), Płyń inspects your television's own 
 | **AAC, AC-3, E-AC-3** (incl. DD+ Atmos) | No root / Dev Mode | `Auto` / `Force` | Sends as is | Passes through (no decoding in app) | AAC, AC-3, E-AC-3 | TV decodes it |
 | **Opus** (stereo in Auto) | No root / Dev Mode | `Auto` / `Force` | Sends as is | Passes through | Opus | TV decodes it |
 | **DTS, DTS-HD** (native DTS models or patched) | TV DTS HW or Root: `dts_restore` | `Auto` / `Force` | Sends as is | Passes DTS core (HD extension dropped) | DTS (core) | TV decodes it |
+| **DTS, DTS-HD** (webOS 10+ sets that play DTS, **DTS audio** on Automatic) | TV DTS, no `dts_restore` | `Auto` | Sends as is; converts when the TV's own player cannot take the play | Hands the file to the TV's own player (Feed's DTS is silent there) | DTS | TV decodes it |
 | **DTS (surround)** (stock webOS 5–7, 2020–2022) | No TV DTS | `Auto` | Converts to AC-3 (keeps up to 5.1) | Passes through | AC-3 | TV decodes it |
 | **DTS (stereo)** (stock webOS 5–7) | No TV DTS | `Force` | Sends as is | Decodes locally to stereo PCM, 48 kHz | PCM (2 ch, 48 kHz) | Plays the PCM |
 | **FLAC, ALAC, LPCM (stereo)** (up to 48 kHz or hi-res) | No root / Dev Mode | `Auto` / `Force` | Sends as is | Decodes locally (bit-exact up to 48 kHz; hi-res resampled to 48/44.1 kHz) | PCM (2 ch, up to 48 kHz) | Plays the PCM |

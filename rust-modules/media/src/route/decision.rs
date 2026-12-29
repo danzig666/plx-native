@@ -12102,6 +12102,12 @@ impl ResolveEnv {
             receiver_offer: receiver_offer(),
             dv_capability: plx_os::devcaps::dv::capability(),
             edid_dts: plx_os::devcaps::edid::capability(),
+            dts_wants_tv_player: super::uri_preflight::dts_wants_tv_player(
+                super::dts_playback(),
+                plx_os::devcaps::edid::capability(),
+                ps.attempt_caps().dts_restored,
+                plx_os::tv::device::info().major,
+            ),
             caps: ps.attempt_caps(),
             backends: ps.backends,
             uri_preflight_port: ps.uri_preflight_port.clone(),

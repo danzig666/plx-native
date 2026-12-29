@@ -5,7 +5,7 @@ mod marker_access;
 pub(crate) use marker_access::MarkerAccessRunner;
 use plx_media::route::{choose, Choice, How};
 use plx_plex::plex::account::{PreferenceError, PreferenceRequest};
-use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, SoundbarDtsPref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
+use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, DtsPlaybackPref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
     AutomaticForcedSubtitlesPref, SkipIntervalPref, SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref};
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
@@ -39,7 +39,7 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
         Choice::InstantDpadSeeking(v) => choose::<InstantDpadSeekingPref>(v, How::settings::<InstantDpadSeekingPref>(reply)),
         Choice::RemoteControl(v) => choose::<RemoteControlPref>(v, How::settings::<RemoteControlPref>(reply)),
         Choice::UriEngine(v) => choose::<UriEnginePref>(v, How::settings::<UriEnginePref>(reply)),
-        Choice::SoundbarDts(v) => choose::<SoundbarDtsPref>(v, How::settings::<SoundbarDtsPref>(reply)),
+        Choice::DtsPlayback(v) => choose::<DtsPlaybackPref>(v, How::settings::<DtsPlaybackPref>(reply)),
         Choice::ReceiverAudio(v) => choose::<ReceiverAudioPref>(v, How::settings::<ReceiverAudioPref>(reply)),
         Choice::DolbyVision(v) => choose::<DolbyVisionModePref>(v, How::settings::<DolbyVisionModePref>(reply)),
         Choice::SkipInterval(v) => choose::<SkipIntervalPref>(v, How::settings::<SkipIntervalPref>(reply)),

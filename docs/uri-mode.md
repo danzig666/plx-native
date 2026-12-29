@@ -267,7 +267,7 @@ the boot read and the override stays off. The line that confirms it is
 production `uri: product binding=Unbound ..` line on a major the table has not admitted (on a 5.x to
 11.x set the production line is already `binding=Exported { canvas: (1920, 1080) } ... major=5
 evidence=table` (or `major=6`, `7`, `8`, `9`, `10` or `11`), and the override line, when armed, still follows it). A log without it proves nothing about the product
-backend of a major the table has not admitted. The viewer still has to opt in to the URI engine, and the override does nothing on a display
+backend of a major the table has not admitted. The viewer still has to opt in to the URI engine (or play DTS with **DTS audio** on Automatic, `docs/playback-settings.md`), and the override does nothing on a display
 whose mode is not the exported window. Whether the service sends `videoInfo` before the first frame is
 not determined, so the first frames may be placed from the canvas source rectangle.
 

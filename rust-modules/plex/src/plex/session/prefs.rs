@@ -37,7 +37,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, SoundbarDts, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, DtsPlayback, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -165,9 +165,9 @@ pub struct Preferences {
     /// `On` by default.
     #[serde(default, deserialize_with = "de_soft_remote_control", skip_serializing_if = "RemoteControl::is_default")]
     pub remote_control: RemoteControl,
-    /// Whether DTS is converted for an eARC soundbar that does not list it; `Convert` by default.
-    #[serde(default, deserialize_with = "de_soft_soundbar_dts", skip_serializing_if = "SoundbarDts::is_default")]
-    pub soundbar_dts: SoundbarDts,
+    /// How DTS audio plays ([`DtsPlayback`]); `Auto` by default.
+    #[serde(default, deserialize_with = "de_soft_dts_playback", skip_serializing_if = "DtsPlayback::is_default")]
+    pub dts_playback: DtsPlayback,
     /// **What OK does on a Continue Watching card** — see [`DeckPress`]. A frozen fallback like
     /// [`Preferences::playback_quality`]: each profile keeps its own pick in `profile_prefs`, and a
     /// profile that has not picked reads this top-level key. Absence is Details, so a session written
@@ -615,7 +615,7 @@ setting!(DolbyVisionModePref: DolbyVisionMode = dolby_vision_mode, "dolby_vision
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(RemoteControlPref: RemoteControl = remote_control, "remote_control", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
-setting!(SoundbarDtsPref: SoundbarDts = soundbar_dts, "soundbar_dts", Profile fallback LegacyInstallKey,
+setting!(DtsPlaybackPref: DtsPlayback = dts_playback, "dts_playback", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(SkipIntervalPref: SkipInterval = skip_interval, "skip_interval", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
@@ -811,7 +811,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<IntroSkipPref>(),
     Descriptor::of::<CreditsSkipPref>(),
     Descriptor::of::<RemoteControlPref>(),
-    Descriptor::of::<SoundbarDtsPref>(),
+    Descriptor::of::<DtsPlaybackPref>(),
     Descriptor::of::<DeckPressPref>(),
     Descriptor::of::<UnderPostersPref>(),
     Descriptor::of::<AudioEnhancementsPref>(),
@@ -1856,15 +1856,15 @@ where
     Ok(serde_json::from_value::<RemoteControl>(v).unwrap_or_default())
 }
 
-/// The soundbar DTS choice is a preference too: a spelling this build does not know degrades to Convert.
-fn de_soft_soundbar_dts<'de, D>(d: D) -> Result<SoundbarDts, D::Error>
+/// The DTS choice is a preference too: a spelling this build does not know degrades to Auto.
+fn de_soft_dts_playback<'de, D>(d: D) -> Result<DtsPlayback, D::Error>
 where
     D: Deserializer<'de>,
 {
     let Ok(v) = serde_json::Value::deserialize(d) else {
-        return Ok(SoundbarDts::default());
+        return Ok(DtsPlayback::default());
     };
-    Ok(serde_json::from_value::<SoundbarDts>(v).unwrap_or_default())
+    Ok(serde_json::from_value::<DtsPlayback>(v).unwrap_or_default())
 }
 
 /// The deck-press mode is a preference too: a spelling this build does not know degrades to Details.

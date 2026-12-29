@@ -67,24 +67,24 @@ impl UriEngine {
     }
 }
 
-/// What a play start does with DTS when the soundbar on eARC does not list it
-/// (`plx_os::devcaps::arc`). `Convert`, the default and what absence means, leaves DTS out of what the
-/// play may send, so the server converts the track. `Direct` sends DTS as it is.
+/// How DTS audio plays, one per profile. `Auto`, the default and what absence means, hands the file to the
+/// TV's own player where only that one makes DTS audible (the route's `dts_wants_tv_player`), and has the
+/// server convert the track when that player cannot take the play. `Standard` feeds DTS as before.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoundbarDts {
+pub enum DtsPlayback {
     #[default]
-    #[serde(rename = "convert")]
-    Convert,
-    #[serde(rename = "direct")]
-    Direct,
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "standard")]
+    Standard,
 }
 
-impl SoundbarDts {
+impl DtsPlayback {
     /// Every option, the order the picker lists them in.
-    pub const LADDER: [SoundbarDts; 2] = [SoundbarDts::Convert, SoundbarDts::Direct];
+    pub const LADDER: [DtsPlayback; 2] = [DtsPlayback::Auto, DtsPlayback::Standard];
 
     /// An in-memory index back to an option; out of range is the default, as [`InstantDpadSeeking::from_index`].
-    pub fn from_index(i: u8) -> SoundbarDts {
+    pub fn from_index(i: u8) -> DtsPlayback {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
     }
 

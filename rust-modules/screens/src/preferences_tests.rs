@@ -16,7 +16,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
         subtitle_position: Some(SubtitlePosition::HIGH), subtitle_tone: Some(SubtitleTone::Yellow),
         subtitle_font: Some(SubtitleFont::Arimo),
         hdr_overlay_brightness: Some(HdrOverlayBrightness::Half), next_episode_mode: Some(NextEpisodeMode::Off),
-        uri_engine: Some(UriEngine::On), soundbar_dts: Some(SoundbarDts::Direct), dolby_vision_mode: Some(DolbyVisionMode::Off),
+        uri_engine: Some(UriEngine::On), dts_playback: Some(DtsPlayback::Standard), dolby_vision_mode: Some(DolbyVisionMode::Off),
         instant_dpad_seeking: Some(InstantDpadSeeking::On), remote_control: Some(RemoteControl::Off), ..Default::default()
     }), ..Default::default() };
     let b = crate::registry::ScreenInputs { preferences: Some(ProfilePrefs {
@@ -30,7 +30,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
     assert_eq!(page_a.state.direct_play, DirectPlayMode::Disabled);
     assert_eq!(page_a.next_episode, NextEpisodeMode::Off);
     assert_eq!(page_a.uri_engine, UriEngine::On);
-    assert_eq!(page_a.soundbar_dts, SoundbarDts::Direct);
+    assert_eq!(page_a.dts_playback, DtsPlayback::Standard);
     assert_eq!(page_a.dolby_vision, DolbyVisionMode::Off);
     assert_eq!(page_a.instant_dpad_seeking, InstantDpadSeeking::On);
     assert_eq!(page_a.remote_control, RemoteControl::Off);
@@ -39,7 +39,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
         (PickerKind::NextEpisode, Value::NextEpisode(NextEpisodeMode::Off)),
         (PickerKind::RemoteControl, Value::RemoteControl(RemoteControl::Off)),
         (PickerKind::UriEngine, Value::UriEngine(UriEngine::On)),
-        (PickerKind::SoundbarDts, Value::SoundbarDts(SoundbarDts::Direct)),
+        (PickerKind::DtsPlayback, Value::DtsPlayback(DtsPlayback::Standard)),
         (PickerKind::DolbyVision, Value::DolbyVision(DolbyVisionMode::Off)),
     ] { assert_eq!(resolve_value(field, page_a.state.quality, page_a.state.direct_play, None, &a), want); }
     assert_eq!(page_b.deck_press, DeckPress::Details);
@@ -198,7 +198,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
     let mut playback = PreferencesPage::new(EntryId(0), Kind::Playback, &crate::registry::capture_fixture());
     let mut audio = loaded_audio_page(&account);
     for (page, fields) in [
-        (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::HdrOverlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts]),
+        (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::HdrOverlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::DtsPlayback]),
         (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles]),
     ] {
         for field in fields {
@@ -343,18 +343,19 @@ fn the_playback_engine_row_defaults_to_standard_and_its_picker_saves_the_opt_in(
 }
 
 #[test]
-fn the_soundbar_dts_row_defaults_to_convert_and_its_picker_saves_the_choice() {
+fn the_dts_audio_row_defaults_to_automatic_and_its_picker_saves_the_choice() {
     let _serial = plx_base::testlock::serial();
-    let direct = crate::registry::ScreenInputs { preferences: Some(plx_plex::plex::session::ProfilePrefs {
-        soundbar_dts: Some(SoundbarDts::Direct), ..Default::default() }), ..Default::default() };
-    let readout = |inputs| field_readout(PickerKind::SoundbarDts, Quality::Original, DirectPlayMode::Auto, None, inputs);
-    assert_eq!(readout(&crate::registry::ScreenInputs::default()), "Convert");
-    assert_eq!(readout(&direct), "Send as is");
-    assert_eq!(field_options(PickerKind::SoundbarDts, Quality::Original, DirectPlayMode::Auto, None), [
-        ("Convert".to_string(), Value::SoundbarDts(SoundbarDts::Convert)),
-        ("Send as is".to_string(), Value::SoundbarDts(SoundbarDts::Direct)),
+    let standard = crate::registry::ScreenInputs { preferences: Some(plx_plex::plex::session::ProfilePrefs {
+        dts_playback: Some(DtsPlayback::Standard), ..Default::default() }), ..Default::default() };
+    let readout = |inputs| field_readout(PickerKind::DtsPlayback, Quality::Original, DirectPlayMode::Auto, None, inputs);
+    let unset = crate::registry::ScreenInputs::default();
+    assert_eq!(readout(&unset), "Automatic");
+    assert_eq!(readout(&standard), "Standard");
+    assert_eq!(field_options(PickerKind::DtsPlayback, Quality::Original, DirectPlayMode::Auto, None), [
+        ("Automatic".to_string(), Value::DtsPlayback(DtsPlayback::Auto)),
+        ("Standard".to_string(), Value::DtsPlayback(DtsPlayback::Standard)),
     ]);
-    assert_eq!(PickerKind::SoundbarDts.parent(), SettingsPage::Playback);
+    assert_eq!(PickerKind::DtsPlayback.parent(), SettingsPage::Playback);
 }
 
 #[test]
@@ -427,7 +428,7 @@ fn playback_rows_are_read_only_while_no_profile_is_seated() {
     let mut page = PreferencesPage::new(EntryId(0), Kind::Playback, &crate::registry::capture_fixture());
     assert_eq!(page.copy, plx_os::i18n::msg::settings_playback_unseated(), "the page says to choose a profile");
     for field in [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::HdrOverlay,
-        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts] {
+        PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::DtsPlayback] {
         let key = RowId::Field(field).key().0;
         let row = page.form.index_of(&RowId::Field(field)).expect("the row is still listed");
         assert!(disabled_rows(&page)[row], "{field:?}: disabled");
@@ -622,7 +623,7 @@ fn video_and_playback_lists_video_player_and_up_next() {
     let granted = MarkerPrefsView { scope: 1, intro_granted: true, credits_granted: true, ..Default::default() };
     let all = FieldListInputs { marker_prefs: granted, ..inputs_of(Kind::Playback, None) };
     assert_eq!(fields_of(&all), vec![
-        PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts,
+        PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::DtsPlayback,
         PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl,
         PickerKind::NextEpisode, PickerKind::DeckPress,
     ]);
@@ -640,7 +641,7 @@ fn intro_and_credits_skip_rows_follow_their_grants_in_the_player_group() {
     let _serial = plx_base::testlock::serial();
     let none = inputs_of(Kind::Playback, None);
     assert_eq!(fields_of(&none), vec![
-        PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts,
+        PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::DtsPlayback,
         PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::HdrOverlay, PickerKind::RemoteControl, PickerKind::NextEpisode, PickerKind::DeckPress]);
     let intro = FieldListInputs { marker_prefs: MarkerPrefsView { scope: 2, intro_granted: true, ..Default::default() }, ..inputs_of(Kind::Playback, None) };
     assert_eq!(fields_of(&intro).iter().filter(|f| matches!(f, PickerKind::IntroSkip | PickerKind::CreditsSkip)).collect::<Vec<_>>(), [&PickerKind::IntroSkip]);
@@ -744,7 +745,7 @@ fn every_field_list_row_states_its_own_sentence() {
     let seated = Whose::Profile("Maya".into());
     let sentence = |kind, id: Option<&RowId>, status, force, whose: &Whose|
         row_sentence(kind, id, page, status, if force { DirectPlayMode::Forced } else { DirectPlayMode::Auto }, whose, false).into_owned();
-    for field in [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking,
+    for field in [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::DtsPlayback, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking,
         PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl, PickerKind::NextEpisode, PickerKind::DeckPress] {
         assert_eq!(sentence(Kind::Playback, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}");
     }
@@ -797,7 +798,7 @@ fn the_field_rows_name_themselves_with_distinct_ids() {
     let fields = [
         K::Quality, K::DirectPlay, K::HdrOverlay,
         K::NextEpisode, K::SkipInterval, K::DeckPress, K::AudioLanguage, K::SubtitleMode, K::SubtitleLanguage,
-        K::ForcedSubtitles, K::AutomaticForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::RemoteControl, K::UriEngine, K::SoundbarDts, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
+        K::ForcedSubtitles, K::AutomaticForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::RemoteControl, K::UriEngine, K::DtsPlayback, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
         K::CreditsSkip,
     ];
     let mut names: Vec<&str> = fields.iter().map(|k| RowId::Field(*k).a11y().expect("a field names itself")).collect();

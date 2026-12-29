@@ -321,6 +321,32 @@ pub(crate) fn pipeline_drops_dts(
         && edid_dts == plx_os::devcaps::edid::EdidDts::Unsupported
 }
 
+/// The first webOS major where DTS fed packet by packet was accepted and shown but not heard, while the
+/// TV's own player played the same track (OLED65C3 10.2.2, eARC). Earlier majors keep Feed's native DTS.
+const DTS_FEED_SILENT_FROM: u32 = 10;
+
+/// PURE: whether a DTS original belongs to the TV's own player ([`DtsPlayback::Auto`]): Feed's
+/// `CustomPipeline` ignores the `"dts-support"` that `GenericPipeline` sets from `tv.model.edidType`.
+/// A `dts_restore` set keeps the route its patch was measured on.
+///
+/// [`DtsPlayback::Auto`]: plx_plex::plex::session::DtsPlayback::Auto
+pub(crate) fn dts_wants_tv_player(
+    choice: plx_plex::plex::session::DtsPlayback,
+    edid_dts: plx_os::devcaps::edid::EdidDts,
+    dts_restored: bool,
+    webos_major: u32,
+) -> bool {
+    choice == plx_plex::plex::session::DtsPlayback::Auto
+        && edid_dts == plx_os::devcaps::edid::EdidDts::Supported
+        && !dts_restored
+        && webos_major >= DTS_FEED_SILENT_FROM
+}
+
+/// PURE: `caps` as Feed plans from them on a [`dts_wants_tv_player`] set: DTS at no width.
+pub(crate) fn caps_without_dts(caps: &plx_os::devcaps::Caps) -> std::sync::Arc<plx_os::devcaps::Caps> {
+    std::sync::Arc::new(caps.without(&plx_os::devcaps::Facet::Audio { codec: "dts".into(), channels: 2 }))
+}
+
 /// URI source facts gathered from the selected PMS Part before Feed picks a sibling or encoder.
 /// The Part URL and stream identifiers are intentionally absent from Debug/log output.
 pub struct OriginalRequest {
@@ -348,7 +374,8 @@ pub struct OriginalRequest {
     /// Selected audio is DTS and the TV's own URI pipeline disables DTS for this EDID profile without
     /// a `dts_restore` patch ([`pipeline_drops_dts`]).
     pub pipeline_drops_dts: bool,
-    /// The viewer turned on Settings > Playback > Playback engine (`UriEngine::On`). That choice is
+    /// The viewer turned on Settings > Playback > Playback engine (`UriEngine::On`), or the selected
+    /// audio is DTS that only the TV's own player makes audible ([`dts_wants_tv_player`]). The choice is
     /// the viewer's own qualification of a URI source for their own playback and nobody else's: a
     /// qualifier answers for it, never without it, and never past [`standard`](Self::standard).
     pub uri_opt_in: bool,
@@ -1814,6 +1841,18 @@ mod tests {
         }
         assert!(!pipeline_carries_dolby_vision(p7, false, true, true), "Profile 7 MP4");
         assert!(pipeline_carries_dolby_vision(p7, true, true, true), "Profile 7 MKV, demuxer maybe patched");
+    }
+
+    #[test]
+    fn dts_goes_to_the_tv_player_from_webos_10_unless_set_to_standard_or_restored() {
+        use plx_os::devcaps::edid::EdidDts;
+        use plx_plex::plex::session::DtsPlayback;
+        assert!(dts_wants_tv_player(DtsPlayback::Auto, EdidDts::Supported, false, 10));
+        assert!(!dts_wants_tv_player(DtsPlayback::Standard, EdidDts::Supported, false, 10));
+        assert!(!dts_wants_tv_player(DtsPlayback::Auto, EdidDts::Unsupported, false, 10));
+        assert!(!dts_wants_tv_player(DtsPlayback::Auto, EdidDts::Unknown, false, 10));
+        assert!(!dts_wants_tv_player(DtsPlayback::Auto, EdidDts::Supported, true, 10));
+        assert!(!dts_wants_tv_player(DtsPlayback::Auto, EdidDts::Supported, false, 9));
     }
 
     #[test]

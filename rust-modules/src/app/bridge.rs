@@ -2021,7 +2021,7 @@ impl Bridge<'_> {
             next_episode_mode: Some(plx_media::route::next_episode_mode()),
             skip_interval: Some(plx_media::route::skip_interval()),
             uri_engine: Some(plx_media::route::uri_engine()),
-            soundbar_dts: Some(plx_media::route::soundbar_dts()),
+            dts_playback: Some(plx_media::route::dts_playback()),
             receiver_audio: Some(plx_media::route::receiver_audio()),
             dolby_vision_mode: Some(plx_media::route::dolby_vision_mode()),
             ..Default::default()

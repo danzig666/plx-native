@@ -4365,6 +4365,43 @@ fn experimental_leaves_dts_on_standard_when_edid_disables_dts_unless_restored() 
     assert!(unknown.uri_original.is_some(), "pre-webOS 8 or probe failure fails open");
 }
 
+/// A set that only makes DTS audible through its own player (OLED65C3, webOS 10.2.2): the original goes
+/// there with the engine setting on Standard, and a play that player declines has the server convert
+/// the DTS instead of feeding it in silence. Every other codec keeps Standard's route.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn dts_plays_in_the_tv_player_without_the_opt_in_and_is_converted_where_it_cannot() {
+    use crate::route::uri_preflight::UriDecline;
+    use plx_plex::plex::session::UriEngine;
+    let resolve = |tag, codec: &'static str, requests, mde, wants, declined: bool| {
+        uri_engine_resolve(tag, UriEngine::Off, requests, mde,
+            vec![cold_track(1, codec, "eng", true, "")], codec, |env, _| {
+                let mut caps = (*env.caps).clone();
+                caps.audio = "aac,ac3,eac3,dts".into();
+                caps.audio_channels.insert("dts".into(), 6);
+                env.caps = std::sync::Arc::new(caps);
+                env.edid_dts = plx_os::devcaps::edid::EdidDts::Supported;
+                env.dts_wants_tv_player = wants;
+                // A play the TV's player already failed is planned again without that offer.
+                env.uri_offers.original = !declined;
+            }).0
+    };
+    let native = resolve("dts-tv-player", "dca", 1, MDE_DIRECTPLAY, true, false);
+    assert!(native.uri_original.is_some(), "declined: {:?}", native.uri_decline);
+
+    let converted = resolve("dts-tv-player-declined", "dca", 4, MDE_TRANSCODE_COPY, true, true);
+    assert!(converted.uri_original.is_none());
+    assert_eq!(converted.uri_decline, Some(UriDecline::NotOffered));
+    assert!(converted.url.contains("/video/:/transcode/"), "the server converts the DTS: {}", converted.url);
+
+    for (tag, codec, wants) in [("dts-as-before", "dca", false), ("ac3-as-before", "ac3", true)] {
+        let plan = resolve(tag, codec, 2, MDE_DIRECTPLAY, wants, false);
+        assert!(plan.uri_original.is_none(), "{tag}");
+        assert_eq!(plan.uri_decline, Some(UriDecline::NotOptedIn), "{tag}");
+        assert!(!plan.url.contains("/transcode/"), "{tag}: {}", plan.url);
+    }
+}
+
 /// A `dts_restore_plus` patch gives the TV's own player a TrueHD decoder and lists it as a `TRUEHD` row
 /// of the device table, so Experimental hands that player a TrueHD original whole (#1832). The app's own
 /// feed gains nothing from the row: Standard keeps its route, and so does a set without the row.

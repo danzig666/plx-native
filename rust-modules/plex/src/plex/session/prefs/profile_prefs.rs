@@ -42,11 +42,11 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, SoundbarDtsPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, DtsPlaybackPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     AutomaticForcedSubtitlesPref, HudSelectionPref, SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, SoundbarDts, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, DtsPlayback, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -181,7 +181,7 @@ pub struct ProfilePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub remote_control: Option<RemoteControl>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
-    pub soundbar_dts: Option<SoundbarDts>,
+    pub dts_playback: Option<DtsPlayback>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub deck_press: Option<DeckPress>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
@@ -308,7 +308,7 @@ profile_setting!(
     IntroSkipPref = intro_skip,
     CreditsSkipPref = credits_skip,
     RemoteControlPref = remote_control,
-    SoundbarDtsPref = soundbar_dts,
+    DtsPlaybackPref = dts_playback,
     DeckPressPref = deck_press,
     UnderPostersPref = under_posters,
     AudioEnhancementsPref = audio_enhancements,
@@ -476,7 +476,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, soundbar_dts, deck_press, under_posters, audio_enhancements,
+        dolby_vision_mode, intro_skip, credits_skip, remote_control, dts_playback, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
         server_catalog,
     } = src;
@@ -488,7 +488,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     keep!(
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
-        dolby_vision_mode, intro_skip, credits_skip, remote_control, soundbar_dts, deck_press, under_posters, audio_enhancements,
+        dolby_vision_mode, intro_skip, credits_skip, remote_control, dts_playback, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {

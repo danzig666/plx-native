@@ -43,8 +43,6 @@ use crate::tv::device::Files;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-/// What the soundbar on ARC/eARC takes.
-pub mod arc;
 pub mod dv;
 pub mod edid;
 
@@ -1261,16 +1259,6 @@ pub fn start_caps(stored: &[Refusal]) -> std::sync::Arc<Caps> {
     }
     let next = boot.minus(stored, &build);
     if next == *boot { boot } else { std::sync::Arc::new(next) }
-}
-
-/// `start` less DTS when the soundbar on eARC lists none ([`arc::dts`]): the television accepts the track
-/// there and nothing is heard. A set whose `dts_restore` patch decodes DTS itself keeps it. Returns
-/// `start` itself when nothing applies.
-pub fn without_unlisted_dts(start: std::sync::Arc<Caps>) -> std::sync::Arc<Caps> {
-    if arc::dts() != arc::ArcDts::NotListed || start.dts_restored || !start.audio_has("dts") {
-        return start;
-    }
-    std::sync::Arc::new(start.without(&Facet::Audio { codec: "dts".into(), channels: 2 }))
 }
 
 /// The firmware codename and build a refusal is recorded under, or `None` when this set cannot

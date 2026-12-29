@@ -1553,6 +1553,10 @@ pub struct ResolveEnv {
     /// The set's EDID DTS answer (`devcaps::edid::capability`), snapshotted beside `dv_capability`
     /// so `plan.rs` reads zero globals.
     pub edid_dts: plx_os::devcaps::edid::EdidDts,
+    /// DTS is only heard through the TV's own player here (`uri_preflight::dts_wants_tv_player`): its
+    /// original is offered there without the opt-in, and a play that player cannot take is planned
+    /// without DTS, so the server converts the track.
+    pub dts_wants_tv_player: bool,
     /// **The capability value this attempt plans from**, copied off the session
     /// ([`PlaybackSession::attempt_caps`]) beside the quality and the mode, so the worker never reads the
     /// process-wide capability answer: every direct-play gate, the audio pick and the transcode
@@ -2362,7 +2366,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         env.edid_dts,
                         env.caps.dts_restored,
                     ),
-                    uri_opt_in: env.uri_engine == plx_plex::plex::session::UriEngine::On,
+                    uri_opt_in: env.uri_engine == plx_plex::plex::session::UriEngine::On
+                        || (env.dts_wants_tv_player && plx_os::devcaps::audio_codec_id(&audio_codec) == "dts"),
                     standard: super::uri_preflight::StandardDirectPlay {
                         video: source_decodable,
                         dolby_vision: dv_decision.presentation.refusal().is_none(),
@@ -2452,6 +2457,18 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // PMS decision, track write, or encoder request for the rejected candidate.
                 return plan;
             }
+            // Past here Feed plays the file, and its DTS is not heard on such a set. Force Direct Play
+            // never converts, so it keeps the track.
+            let without_dts;
+            let env = if env.dts_wants_tv_player && !forced {
+                without_dts = ResolveEnv {
+                    caps: super::uri_preflight::caps_without_dts(&env.caps),
+                    ..env.clone()
+                };
+                &without_dts
+            } else {
+                env
+            };
             let pms_uri_possible = !forced && !env.preview
                 && env.uri_offers.any_pms()
                 && env.uri_preflight_port.as_ref().is_some_and(|port| port.could_qualify_pms());

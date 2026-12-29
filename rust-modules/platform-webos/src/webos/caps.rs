@@ -27,8 +27,6 @@ pub fn start_probe() {
     if STARTED.set(()).is_err() {
         return;
     }
-    #[cfg(not(feature = "hosted-entry"))]
-    super::arc_watch::start();
     if plx_base::task::spawn("dv-caps-probe", run_probe).is_none() {
         let now = Instant::now();
         dv::publish_logged(

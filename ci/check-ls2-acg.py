@@ -112,7 +112,6 @@ DEV_ONLY_METHODS: frozenset[str] = frozenset({
 COMMUNITY_ONLY_METHODS: dict[str, str] = {
     "org.webosbrew.hbchannel.service/exec": '#[cfg(not(feature = "hosted-entry"))]\npub mod jail_repair;',
     "com.webos.service.audio/getSoundOutput": '#[cfg(not(feature = "hosted-entry"))]\npub mod sound_watch;',
-    "com.webos.service.arccontroller/getARCState": '#[cfg(not(feature = "hosted-entry"))]\npub mod arc_watch;',
     # this fork's self-updater (Settings > Software update)
     "org.webosbrew.hbchannel.service/install": '#[cfg(not(feature = "hosted-entry"))]\npub mod hbc_install;',
 }

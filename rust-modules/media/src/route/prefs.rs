@@ -36,7 +36,7 @@
 //! frozen top-level keys: no pick in this module ever writes one.
 use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
-    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, ReceiverAudio, ReceiverAudioPref, RemoteControl, RemoteControlPref, SoundbarDts, SoundbarDtsPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
+    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, ReceiverAudio, ReceiverAudioPref, RemoteControl, RemoteControlPref, DtsPlayback, DtsPlaybackPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     AutomaticForcedSubtitlesPref, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleBackground, SubtitleBackgroundPref, SubtitleEdge, SubtitleEdgePref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
@@ -147,7 +147,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, ReceiverAudio = 0, RemoteControl = 0, SoundbarDts = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleEdge = 1, SubtitleBackground = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, ReceiverAudio = 0, RemoteControl = 0, DtsPlayback = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleEdge = 1, SubtitleBackground = 0, HdrOverlayBrightness = 1);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
@@ -253,7 +253,7 @@ impl Packed for AudioEnhancements {
 live_cell!(pub(super) INSTANT_DPAD_SEEKING: InstantDpadSeeking, "instant D-pad seeking");
 live_cell!(pub(super) REMOTE_CONTROL: RemoteControl, "remote control");
 live_cell!(pub(super) URI_ENGINE: UriEngine, "playback engine");
-live_cell!(pub(super) SOUNDBAR_DTS: SoundbarDts, "soundbar DTS");
+live_cell!(pub(super) DTS_PLAYBACK: DtsPlayback, "DTS playback");
 live_cell!(pub(super) RECEIVER_AUDIO: ReceiverAudio, "receiver audio");
 live_cell!(pub(super) INTRO_SKIP: MarkerSkipMode, "intro skip");
 live_cell!(pub(super) CREDITS_SKIP: MarkerSkipMode, "credits skip");
@@ -388,7 +388,7 @@ impl LiveSetting for RemoteControlPref {
     fn log_label() -> &'static str { "remote control" }
 }
 live_setting!(UriEnginePref, URI_ENGINE, "playback engine");
-live_setting!(SoundbarDtsPref, SOUNDBAR_DTS, "soundbar DTS");
+live_setting!(DtsPlaybackPref, DTS_PLAYBACK, "DTS playback");
 live_setting!(ReceiverAudioPref, RECEIVER_AUDIO, "receiver audio");
 live_setting!(IntroSkipPref, INTRO_SKIP, "intro skip");
 live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
@@ -479,7 +479,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<InstantDpadSeekingPref>(),
     LiveRow::of::<RemoteControlPref>(),
     LiveRow::of::<UriEnginePref>(),
-    LiveRow::of::<SoundbarDtsPref>(),
+    LiveRow::of::<DtsPlaybackPref>(),
     LiveRow::of::<ReceiverAudioPref>(),
     LiveRow::of::<DolbyVisionModePref>(),
     LiveRow::of::<IntroSkipPref>(),
@@ -921,7 +921,7 @@ choices! {
     InstantDpadSeeking => InstantDpadSeekingPref,
     RemoteControl => RemoteControlPref,
     UriEngine => UriEnginePref,
-    SoundbarDts => SoundbarDtsPref,
+    DtsPlayback => DtsPlaybackPref,
     ReceiverAudio => ReceiverAudioPref,
     DolbyVision => DolbyVisionModePref,
     IntroSkip => IntroSkipPref,
@@ -1060,9 +1060,9 @@ pub fn restore_remote_control(mode: RemoteControl) { restore_live::<RemoteContro
 /// The seated profile's playback engine: `On` is the viewer's opt-in to the URI engine. The route
 /// owner snapshots it into `ResolveEnv` at the press, as the quality and the direct-play mode.
 pub fn uri_engine() -> UriEngine { UriEnginePref::live() }
-pub fn soundbar_dts() -> SoundbarDts { SoundbarDtsPref::live() }
+pub fn dts_playback() -> DtsPlayback { DtsPlaybackPref::live() }
 pub fn restore_uri_engine(engine: UriEngine) { restore_live::<UriEnginePref>(engine) }
-pub fn restore_soundbar_dts(choice: SoundbarDts) { restore_live::<SoundbarDtsPref>(choice) }
+pub fn restore_dts_playback(choice: DtsPlayback) { restore_live::<DtsPlaybackPref>(choice) }
 
 pub fn receiver_audio() -> ReceiverAudio { ReceiverAudioPref::live() }
 pub fn restore_receiver_audio(mode: ReceiverAudio) { restore_live::<ReceiverAudioPref>(mode) }

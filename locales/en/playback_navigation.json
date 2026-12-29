@@ -43,21 +43,21 @@
     "value": "Experimental",
     "description": "Choice for the Playback engine setting: the television fetches and decodes the file itself while this app's player and controls stay, an experimental opt-in. A table row label, so short."
   },
-  "settings.playback.soundbar_dts": {
-    "value": "Soundbar DTS",
-    "description": "Playback setting title (Settings > Video & playback > Video). What to do with DTS audio when the connected eARC soundbar does not support it; default Convert."
+  "settings.playback.dts_playback": {
+    "value": "DTS audio",
+    "description": "Playback setting title (Settings > Video & playback > Video). How DTS audio tracks are played; default Automatic."
   },
-  "settings.playback.soundbar_dts.copy": {
-    "value": "An eARC soundbar without DTS support can stay silent. Convert has your server change DTS to another format when the TV reports that.",
-    "description": "Explanation of the Soundbar DTS setting. Names the picker's choice settings.playback.soundbar_dts.convert (Convert). The TV reports which formats the soundbar supports. Kept to five lines in every language."
+  "settings.playback.dts_playback.copy": {
+    "value": "Automatic plays DTS in the TV's own player, or has your server convert the audio when that isn't possible. With Standard, DTS can be silent on some TVs.",
+    "description": "Explanation of the DTS audio setting. Names the picker's two labels: settings.playback.dts_playback.auto (Automatic) and settings.playback.dts_playback.standard (Standard). Kept to five lines in every language."
   },
-  "settings.playback.soundbar_dts.convert": {
-    "value": "Convert",
-    "description": "Choice for the Soundbar DTS setting (the default): the server converts DTS audio the soundbar does not support."
+  "settings.playback.dts_playback.auto": {
+    "value": "Automatic",
+    "description": "Choice for the DTS audio setting (the default): the TV's own player, or a conversion by the server."
   },
-  "settings.playback.soundbar_dts.direct": {
-    "value": "Send as is",
-    "description": "Choice for the Soundbar DTS setting: DTS audio is always sent unchanged. A table row label, so short."
+  "settings.playback.dts_playback.standard": {
+    "value": "Standard",
+    "description": "Choice for the DTS audio setting: DTS is played like any other audio, by this app's own player. A table row label, so short."
   },
   "settings.playback.remote_control": {
     "value": "Remote control",

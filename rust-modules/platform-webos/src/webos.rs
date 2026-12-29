@@ -51,8 +51,6 @@ pub mod hbc_install;
 #[cfg(not(feature = "hosted-entry"))]
 pub mod sound_watch;
 #[cfg(not(feature = "hosted-entry"))]
-pub mod arc_watch;
-#[cfg(not(feature = "hosted-entry"))]
 pub mod updater;
 pub mod caps;
 pub mod toast;

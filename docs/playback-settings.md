@@ -94,6 +94,14 @@ audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagr
 High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
 [playback routing decision trees](playback-routing.md).
 
+## DTS audio
+
+**DTS audio** (Video group) is per profile. **Automatic**, the default, plays a DTS original in the TV's own player on
+webOS 10 and later sets whose EDID profile lists DTS and that carry no `dts_restore` patch, whatever **Playback engine**
+says: there the app's own feed is accepted and shown but not heard (measured on an OLED65C3, webOS 10.2.2, over eARC). When
+that player cannot take the play (a selected embedded subtitle, a speed other than 1×), the server converts the audio;
+Force Direct Play never converts, so it keeps the silent track. **Standard** treats DTS like any other codec.
+
 ## Playback engine
 
 **Playback engine** (Video group) chooses which engine fetches and decodes direct-play videos, per

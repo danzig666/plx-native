@@ -108,7 +108,7 @@ Mirrors `rust-modules/media/src/route/uri_preflight.rs`, `rust-modules/media/src
 
 ```mermaid
 flowchart TD
-    Play["Play request"] --> OptIn{"Playback engine == Experimental?"}
+    Play["Play request"] --> OptIn{"Playback engine == Experimental, or DTS on webOS 10+ with DTS audio = Automatic?"}
     OptIn -->|"No (Standard, default)"| Std["Standard engine (Receiver passthrough eligible)"]
     OptIn -->|"Yes (disables Receiver passthrough)"| Fw{"Firmware admitted?"}
 
