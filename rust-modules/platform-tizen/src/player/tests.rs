@@ -953,7 +953,7 @@ fn request(standard: StandardDirectPlay, audio_sid: i64, audio_ordinal: Option<i
         video_codec: "h264".into(),
         dolby_vision: plx_data::metadata::Dovi::default(),
         dolby_vision_mode: Default::default(),
-        dolby_vision_base_layer_only: false,
+        dolby_vision_base_layer_only: false, dolby_vision_expected: false,
         pipeline_drops_dts: false,
         uri_opt_in: false,
         standard,
