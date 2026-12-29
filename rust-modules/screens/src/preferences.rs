@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, AutomaticForcedSubtitlesPref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref, SubtitleFontPref};
+use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, SoundbarDts, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, AutomaticForcedSubtitlesPref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, SoundbarDtsPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref, SubtitleFontPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -55,6 +55,7 @@ impl PickerKind {
         Self::SkipInterval => plx_os::i18n::msg::settings_playback_skip_interval(),
         Self::InstantDpadSeeking => plx_os::i18n::msg::settings_playback_instant_dpad_seeking(),
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine(),
+        Self::SoundbarDts => plx_os::i18n::msg::settings_playback_soundbar_dts(),
         Self::ReceiverAudio => plx_os::i18n::msg::settings_playback_receiver_audio(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip(),
@@ -77,6 +78,7 @@ impl PickerKind {
         Self::SkipInterval => plx_os::i18n::msg::settings_playback_skip_interval_copy(),
         Self::InstantDpadSeeking => plx_os::i18n::msg::settings_playback_instant_dpad_seeking_copy(),
         Self::UriEngine => plx_os::i18n::msg::settings_playback_uri_engine_copy(),
+        Self::SoundbarDts => plx_os::i18n::msg::settings_playback_soundbar_dts_copy(),
         Self::ReceiverAudio => plx_os::i18n::msg::settings_playback_receiver_audio_copy(),
         Self::DolbyVision => plx_os::i18n::msg::settings_playback_dolby_vision_copy(),
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip_copy(),
@@ -90,7 +92,7 @@ impl PickerKind {
     /// The field-list page this field belongs to; `None` for a field the Settings root lists itself.
     fn kind(self) -> Option<Kind> {
         match self {
-            Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::ReceiverAudio | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip | Self::RemoteControl => Some(Kind::Playback),
+            Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::ReceiverAudio | Self::SoundbarDts | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip | Self::RemoteControl => Some(Kind::Playback),
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::AutomaticForcedSubtitles => Some(Kind::AudioSubtitles),
             Self::UiResolution | Self::DetailAutoplay => None,
         }
@@ -116,7 +118,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { AutomaticForcedSubtitles(bool), IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), ReceiverAudio(ReceiverAudio), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(SubtitleFont), SubtitleEdge(SubtitleEdge), SubtitleBackground(SubtitleBackground), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
+enum Value { AutomaticForcedSubtitles(bool), IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), SoundbarDts(SoundbarDts), ReceiverAudio(ReceiverAudio), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(SubtitleFont), SubtitleEdge(SubtitleEdge), SubtitleBackground(SubtitleBackground), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -296,6 +298,7 @@ impl Txn {
             Value::InstantDpadSeeking(seeking) => PreferenceCmd::Choose(Choice::InstantDpadSeeking(seeking), reply),
             Value::RemoteControl(mode) => PreferenceCmd::Choose(Choice::RemoteControl(mode), reply),
             Value::UriEngine(engine) => PreferenceCmd::Choose(Choice::UriEngine(engine), reply),
+            Value::SoundbarDts(choice) => PreferenceCmd::Choose(Choice::SoundbarDts(choice), reply),
             Value::ReceiverAudio(mode) => PreferenceCmd::Choose(Choice::ReceiverAudio(mode), reply),
             Value::DolbyVision(mode) => PreferenceCmd::Choose(Choice::DolbyVision(mode), reply),
             Value::DetailAutoplay(mode) => PreferenceCmd::Choose(Choice::DetailAutoplay(mode), reply),
@@ -387,6 +390,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::InstantDpadSeeking) => 10,
             Self::Field(PickerKind::DolbyVision) => 11,
             Self::Field(PickerKind::UriEngine) => 17,
+            Self::Field(PickerKind::SoundbarDts) => 22,
             Self::PlayerHud => 12,
             Self::Field(PickerKind::IntroSkip) => 13,
             Self::Field(PickerKind::CreditsSkip) => 14,
@@ -412,6 +416,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::DetailAutoplay) => "detail_autoplay",
             Self::Field(PickerKind::InstantDpadSeeking) => "instant_dpad_seeking",
             Self::Field(PickerKind::UriEngine) => "uri_engine",
+            Self::Field(PickerKind::SoundbarDts) => "soundbar_dts",
             Self::Field(PickerKind::DolbyVision) => "dolby_vision",
             Self::Field(PickerKind::IntroSkip) => "intro_skip",
             Self::Field(PickerKind::CreditsSkip) => "credits_skip",
@@ -468,6 +473,7 @@ pub struct PreferencesPage {
     instant_dpad_seeking: InstantDpadSeeking,
     remote_control: RemoteControl,
     uri_engine: UriEngine,
+    soundbar_dts: SoundbarDts,
     receiver_audio: ReceiverAudio,
     receiver_offer: plx_os::tv::sound::ReceiverOffer,
     dolby_vision: DolbyVisionMode,
@@ -487,6 +493,7 @@ impl PreferencesPage {
             skip_interval: inputs.preference::<SkipIntervalPref>(), instant_dpad_seeking: inputs.preference::<InstantDpadSeekingPref>(),
             remote_control: inputs.preference::<RemoteControlPref>(),
             uri_engine: inputs.preference::<UriEnginePref>(),
+            soundbar_dts: inputs.preference::<SoundbarDtsPref>(),
             receiver_audio: inputs.preference::<ReceiverAudioPref>(),
             receiver_offer: inputs.receiver_offer,
             dolby_vision: inputs.preference::<DolbyVisionModePref>(), whose: Whose::now(inputs) };
@@ -528,6 +535,7 @@ impl PreferencesPage {
         self.instant_dpad_seeking = self.inputs.preference::<InstantDpadSeekingPref>();
         self.remote_control = self.inputs.preference::<RemoteControlPref>();
         self.uri_engine = self.inputs.preference::<UriEnginePref>();
+        self.soundbar_dts = self.inputs.preference::<SoundbarDtsPref>();
         self.receiver_audio = self.inputs.preference::<ReceiverAudioPref>();
         self.receiver_offer = self.inputs.receiver_offer;
         self.dolby_vision = self.inputs.preference::<DolbyVisionModePref>();
@@ -571,7 +579,7 @@ fn groups_of(kind: Kind) -> Vec<(&'static str, &'static [PickerKind])> {
     use plx_os::i18n::msg;
     match kind {
         Kind::Playback => vec![
-            (msg::settings_playback_group_video(), &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::ReceiverAudio]),
+            (msg::settings_playback_group_video(), &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SoundbarDts, PickerKind::ReceiverAudio]),
             (msg::settings_playback_group_player(), &[PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl]),
             (msg::settings_playback_group_up_next(), &[PickerKind::NextEpisode, PickerKind::DeckPress]),
         ],
@@ -658,6 +666,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::InstantDpadSeeking => Value::InstantDpadSeeking(local.preference::<InstantDpadSeekingPref>()),
         PickerKind::RemoteControl => Value::RemoteControl(local.preference::<RemoteControlPref>()),
         PickerKind::UriEngine => Value::UriEngine(local.preference::<UriEnginePref>()),
+        PickerKind::SoundbarDts => Value::SoundbarDts(local.preference::<SoundbarDtsPref>()),
         PickerKind::ReceiverAudio => Value::ReceiverAudio(effective_receiver_audio(
             local.preference::<ReceiverAudioPref>(),
             local.receiver_offer,
@@ -709,6 +718,8 @@ fn field_options_with_offer(
             .map(|m| (remote_control_label(m).into(), Value::RemoteControl(m))).collect(),
         PickerKind::UriEngine => UriEngine::LADDER.into_iter()
             .map(|m| (uri_engine_label(m).into(), Value::UriEngine(m))).collect(),
+        PickerKind::SoundbarDts => SoundbarDts::LADDER.into_iter()
+            .map(|m| (soundbar_dts_label(m).into(), Value::SoundbarDts(m))).collect(),
         PickerKind::ReceiverAudio => receiver_audio_options(receiver_offer).iter().copied()
             .map(|m| (receiver_audio_label(m).into(), Value::ReceiverAudio(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()
@@ -848,6 +859,12 @@ fn deck_press_label(mode: DeckPress) -> &'static str {
         DeckPress::Play => plx_os::i18n::msg::settings_playback_deck_press_play(),
     }
 }
+fn soundbar_dts_label(choice: SoundbarDts) -> &'static str {
+    match choice {
+        SoundbarDts::Convert => plx_os::i18n::msg::settings_playback_soundbar_dts_convert(),
+        SoundbarDts::Direct => plx_os::i18n::msg::settings_playback_soundbar_dts_direct(),
+    }
+}
 fn uri_engine_label(engine: UriEngine) -> &'static str {
     match engine {
         UriEngine::Off => plx_os::i18n::msg::settings_playback_uri_engine_off(),
@@ -979,6 +996,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.instant_dpad_seeking != self.inputs.preference::<InstantDpadSeekingPref>()
                     || self.remote_control != self.inputs.preference::<RemoteControlPref>()
                     || self.uri_engine != self.inputs.preference::<UriEnginePref>()
+                    || self.soundbar_dts != self.inputs.preference::<SoundbarDtsPref>()
                     || self.receiver_audio != self.inputs.preference::<ReceiverAudioPref>()
                     || self.receiver_offer != self.inputs.receiver_offer
                     || self.dolby_vision != self.inputs.preference::<DolbyVisionModePref>()

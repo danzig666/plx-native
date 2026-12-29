@@ -498,7 +498,14 @@ pub(crate) fn start_caps() -> std::sync::Arc<plx_os::devcaps::Caps> {
             start.audio_channels
         ));
     }
-    start
+    if plx_media::route::soundbar_dts() != plx_plex::plex::session::SoundbarDts::Convert {
+        return start;
+    }
+    let audible = plx_os::devcaps::without_unlisted_dts(start.clone());
+    if !std::sync::Arc::ptr_eq(&audible, &start) {
+        plx_base::eventlog::log("devcaps: play start less dts, which the soundbar on eARC does not list");
+    }
+    audible
 }
 
 pub(super) struct LivePlaybackResources;
@@ -2825,6 +2832,42 @@ mod play_start_caps_tests {
 
         plx_plex::plex::session::clear_learned_audio_refusals();
         assert!(std::sync::Arc::ptr_eq(&start_caps(), &boot), "clearing restores the boot snapshot");
+    }
+
+    /// A set with a DTS decoder accepts DTS and shows no error while a soundbar that lists no DTS plays
+    /// nothing. The play start leaves DTS out there, and only there.
+    #[test]
+    fn a_play_start_leaves_dts_out_when_the_soundbar_does_not_list_it() {
+        use plx_os::devcaps::arc::{on_this_thread_for_test as soundbar, ArcDts};
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("play-start-soundbar");
+        let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+            "fw",
+            "B",
+            plx_os::devcaps::Caps {
+                audio: "aac,ac3,eac3,dts".into(),
+                audio_channels: [("dts".into(), 6)].into(),
+                ..plx_os::devcaps::Caps::assumed()
+            },
+        );
+        let boot = plx_os::devcaps::caps();
+        for state in [ArcDts::Unknown, ArcDts::Listed] {
+            let _bar = soundbar(state);
+            assert!(std::sync::Arc::ptr_eq(&start_caps(), &boot), "{state:?} changes nothing");
+        }
+        let _bar = soundbar(ArcDts::NotListed);
+        let start = start_caps();
+        assert!(!start.audio_supports("dts", 6) && !start.audio_supports("dts", 2), "no DTS at any width");
+        assert!(!start.forced_feeds_audio_track("dca", 6), "Force Direct Play does not play it silently either");
+        assert!(start.audio_supports("ac3", 6) && start.audio_supports("eac3", 6), "the rest is untouched");
+
+        struct Restore(plx_plex::plex::session::SoundbarDts);
+        impl Drop for Restore {
+            fn drop(&mut self) { plx_media::route::restore_soundbar_dts(self.0); }
+        }
+        let _prior = Restore(plx_media::route::soundbar_dts());
+        plx_media::route::restore_soundbar_dts(plx_plex::plex::session::SoundbarDts::Direct);
+        assert!(std::sync::Arc::ptr_eq(&start_caps(), &boot), "Send as is keeps DTS");
     }
 }
 

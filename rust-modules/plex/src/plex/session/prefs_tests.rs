@@ -389,6 +389,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("skip_interval", generic()),
         ("instant_dpad_seeking", generic()),
         ("uri_engine", generic()),
+        ("soundbar_dts", generic()),
         ("receiver_audio", generic()),
         ("dolby_vision_mode", generic()),
         ("intro_skip", generic()),

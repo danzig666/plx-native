@@ -43,6 +43,22 @@
     "value": "Experimental",
     "description": "Choice for the Playback engine setting: the television fetches and decodes the file itself while this app's player and controls stay, an experimental opt-in. A table row label, so short."
   },
+  "settings.playback.soundbar_dts": {
+    "value": "Soundbar DTS",
+    "description": "Playback setting title (Settings > Video & playback > Video). What to do with DTS audio when the connected eARC soundbar does not support it; default Convert."
+  },
+  "settings.playback.soundbar_dts.copy": {
+    "value": "An eARC soundbar without DTS support can stay silent. Convert has your server change DTS to another format when the TV reports that.",
+    "description": "Explanation of the Soundbar DTS setting. Names the picker's choice settings.playback.soundbar_dts.convert (Convert). The TV reports which formats the soundbar supports. Kept to five lines in every language."
+  },
+  "settings.playback.soundbar_dts.convert": {
+    "value": "Convert",
+    "description": "Choice for the Soundbar DTS setting (the default): the server converts DTS audio the soundbar does not support."
+  },
+  "settings.playback.soundbar_dts.direct": {
+    "value": "Send as is",
+    "description": "Choice for the Soundbar DTS setting: DTS audio is always sent unchanged. A table row label, so short."
+  },
   "settings.playback.remote_control": {
     "value": "Remote control",
     "description": "Playback setting title. Whether Plex apps on phones and computers can discover and control playback on this TV; default On."

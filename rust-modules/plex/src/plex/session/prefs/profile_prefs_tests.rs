@@ -66,6 +66,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         intro_skip: Some(crate::plex::session::MarkerSkipMode::Automatic),
         credits_skip: Some(crate::plex::session::MarkerSkipMode::Disabled),
         remote_control: Some(RemoteControl::Off),
+        soundbar_dts: Some(crate::plex::session::SoundbarDts::Direct),
         deck_press: Some(DeckPress::Play),
         under_posters: Some(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::VideoQuality]), show_details: DetailParts::SHOW_DEFAULT, sort_value: false }),
         audio_enhancements: Some(AudioEnhancements { boost_dialog: true, normalize_loudness: true }),

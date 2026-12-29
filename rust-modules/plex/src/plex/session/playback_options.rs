@@ -67,6 +67,37 @@ impl UriEngine {
     }
 }
 
+/// What a play start does with DTS when the soundbar on eARC does not list it
+/// (`plx_os::devcaps::arc`). `Convert`, the default and what absence means, leaves DTS out of what the
+/// play may send, so the server converts the track. `Direct` sends DTS as it is.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundbarDts {
+    #[default]
+    #[serde(rename = "convert")]
+    Convert,
+    #[serde(rename = "direct")]
+    Direct,
+}
+
+impl SoundbarDts {
+    /// Every option, the order the picker lists them in.
+    pub const LADDER: [SoundbarDts; 2] = [SoundbarDts::Convert, SoundbarDts::Direct];
+
+    /// An in-memory index back to an option; out of range is the default, as [`InstantDpadSeeking::from_index`].
+    pub fn from_index(i: u8) -> SoundbarDts {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Whether Dolby Vision is declared when the TV reports support, or never — one per profile, like
 /// [`InstantDpadSeeking`]. `Off` sends no Dolby Vision node, so a stream with a cross-compatible
 /// base layer (Profile 8.1) plays that layer, and one without (Profile 5) is refused direct play

@@ -1353,6 +1353,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-instant-dpad-seeking" => SettingsPage::Picker(PickerKind::InstantDpadSeeking),
         "picker-dolby-vision" => SettingsPage::Picker(PickerKind::DolbyVision),
         "picker-uri-engine" => SettingsPage::Picker(PickerKind::UriEngine),
+        "picker-soundbar-dts" => SettingsPage::Picker(PickerKind::SoundbarDts),
         "picker-receiver-audio" => SettingsPage::Picker(PickerKind::ReceiverAudio),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
         "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),
