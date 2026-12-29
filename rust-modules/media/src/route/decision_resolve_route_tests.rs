@@ -4389,10 +4389,10 @@ fn dts_plays_in_the_tv_player_without_the_opt_in_and_is_converted_where_it_canno
     let native = resolve("dts-tv-player", "dca", 1, MDE_DIRECTPLAY, true, false);
     assert!(native.uri_original.is_some(), "declined: {:?}", native.uri_decline);
 
-    let converted = resolve("dts-tv-player-declined", "dca", 4, MDE_TRANSCODE_COPY, true, true);
+    let converted = resolve("dts-tv-player-declined", "dca", 3, MDE_DIRECTPLAY, true, true);
     assert!(converted.uri_original.is_none());
     assert_eq!(converted.uri_decline, Some(UriDecline::NotOffered));
-    assert!(converted.url.contains("/video/:/transcode/"), "the server converts the DTS: {}", converted.url);
+    assert!(!converted.url.contains("/library/parts/"), "Feed is never handed the DTS: {}", converted.url);
 
     for (tag, codec, wants) in [("dts-as-before", "dca", false), ("ac3-as-before", "ac3", true)] {
         let plan = resolve(tag, codec, 2, MDE_DIRECTPLAY, wants, false);

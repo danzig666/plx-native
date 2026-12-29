@@ -1648,6 +1648,15 @@ pub struct SelectionBeforeRetry {
 }
 
 impl ResolveEnv {
+    /// This resolve planned without DTS. On the heap and out of line: `build_stream`'s frame is already
+    /// near its worker's stack, and a second `ResolveEnv` in it overflowed the `resolve` thread.
+    #[inline(never)]
+    fn without_dts(&self) -> Box<ResolveEnv> {
+        let mut env = Box::new(self.clone());
+        env.caps = super::uri_preflight::caps_without_dts(&self.caps);
+        env
+    }
+
     /// **The pre-play picks that feed this resolve**: the viewer's own launch's. A hero preview is not a
     /// playback the viewer started, and a retry that carries a selection (`selection_before_retry`) plans
     /// from the pair its attempt held, which outranks a pick made before the first start. Every other
@@ -2461,11 +2470,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // never converts, so it keeps the track.
             let without_dts;
             let env = if env.dts_wants_tv_player && !forced {
-                without_dts = ResolveEnv {
-                    caps: super::uri_preflight::caps_without_dts(&env.caps),
-                    ..env.clone()
-                };
-                &without_dts
+                without_dts = env.without_dts();
+                &*without_dts
             } else {
                 env
             };
