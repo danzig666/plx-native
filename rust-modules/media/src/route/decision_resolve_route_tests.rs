@@ -4410,8 +4410,8 @@ fn dts_plays_in_the_tv_player_without_the_opt_in_and_is_converted_where_it_canno
 fn experimental_offers_a_truehd_original_only_on_a_set_with_a_truehd_row() {
     use crate::route::uri_preflight::UriDecline;
     use plx_plex::plex::session::UriEngine;
-    let resolve = |tag, engine, truehd_row: Option<u32>| {
-        uri_engine_resolve(tag, engine, 1, MDE_DIRECTPLAY,
+    let resolve = |tag, engine, expected_requests, truehd_row: Option<u32>| {
+        uri_engine_resolve(tag, engine, expected_requests, MDE_DIRECTPLAY,
             vec![cold_track(1, "truehd", "eng", true, ""), cold_track(2, "ac3", "eng", false, "")],
             "truehd", |env, item| {
                 item.audio[0].channels = 8;
@@ -4424,18 +4424,18 @@ fn experimental_offers_a_truehd_original_only_on_a_set_with_a_truehd_row() {
             }).0
     };
 
-    let restored = resolve("uri-truehd-row", UriEngine::On, Some(8));
+    let restored = resolve("uri-truehd-row", UriEngine::On, 1, Some(8));
     assert!(restored.uri_original.is_some(), "declined: {:?}", restored.uri_decline);
     assert_eq!(restored.source_selection.unwrap().audio_sid, 1, "the TrueHD track, not its AC-3 sibling");
 
     for (tag, row) in [("uri-truehd-stock", None), ("uri-truehd-narrow", Some(6))] {
-        let plan = resolve(tag, UriEngine::On, row);
+        let plan = resolve(tag, UriEngine::On, 2, row);
         assert!(plan.uri_original.is_none(), "{tag}");
         assert_eq!(plan.uri_decline, Some(UriDecline::StandardAudio), "{tag}");
     }
 
-    let standard = resolve("uri-truehd-standard", UriEngine::Off, Some(8));
-    let stock = resolve("uri-truehd-standard-stock", UriEngine::Off, None);
+    let standard = resolve("uri-truehd-standard", UriEngine::Off, 2, Some(8));
+    let stock = resolve("uri-truehd-standard-stock", UriEngine::Off, 2, None);
     assert!(standard.uri_original.is_none());
     assert_eq!(standard.feed_audio_ordinal, stock.feed_audio_ordinal, "the row changes nothing the app feeds itself");
 }
