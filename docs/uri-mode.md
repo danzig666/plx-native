@@ -248,7 +248,10 @@ The service answers that call with the plain method reply, which has no `seekDon
 capture; the TV's `..._bound_collapse` case waited 15 s for a `seekDone` in the reply and fell back
 to Feed). The backend lands the Seek on that event (`uri: control Seek(..) landed on the service's
 seekDone (its reply acknowledged first: yes|no)`): in whatever order the reply came, only for the
-loaded media's id, only when exactly one Seek is pending, and never after a refusal. Not determined:
+loaded media's id, only when exactly one Seek is pending, and never after a refusal. Because the event
+names no request, the backend keeps one Seek in flight: a newer one waits, the newest target replacing
+an older waiting one, and is sent when the first lands, is refused or times out (on a C3, webOS 10.2.2,
+overlapping seeks could not be attributed and all timed out after 15 s). Not determined:
 whether a `seek` sent before `play` is answered at all (the capture's came after `play`); the
 landing line says whether the reply had been acknowledged.
 

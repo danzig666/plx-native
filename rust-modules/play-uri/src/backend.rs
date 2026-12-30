@@ -287,6 +287,9 @@ pub struct UriBackend {
     subscribed: bool,
     dispatching: Option<PendingControl>,
     controls: BTreeMap<plx_os::tv::uri::RequestId, PendingControl>,
+    /// The newest Seek asked for while another is in flight, sent once that one settles. A `seekDone`
+    /// names no request, so two in flight could never be told apart and both would time out.
+    next_seek: Option<(CommandId, ContentTime)>,
     pending: VecDeque<DriverEvent>,
     close_reported: bool,
     quarantine_reported: bool,
@@ -327,7 +330,7 @@ impl UriBackend {
             start_deadline_ms: None, loaded: false, ready_held: false,
             subtitle_off_at_load: false, play_sent: false, played_once: false,
             subscribed: false,
-            dispatching: None, controls: BTreeMap::new(),
+            dispatching: None, controls: BTreeMap::new(), next_seek: None,
             pending: VecDeque::new(), close_reported: false, quarantine_reported: false,
             ladder: Vec::new(), reopen: None,
             acb: AcbBind::new(false), acb_source: None, foreground_sent: false, acb_refusal: None,
@@ -468,6 +471,7 @@ impl UriBackend {
         self.subscribed = false;
         self.dispatching = None;
         self.controls.clear();
+        self.next_seek = None;
         self.close_reported = false;
         self.quarantine_reported = false;
         self.ladder.clear();
@@ -497,6 +501,7 @@ impl UriBackend {
         self.ready_held = false;
         self.dispatching = None;
         self.controls.clear();
+        self.next_seek = None;
         if self.active.is_none() || matches!(self.lifecycle.phase(), Phase::Closing | Phase::Quarantined) {
             return;
         }
@@ -549,8 +554,11 @@ impl UriBackend {
         self.place_window(mt, (width, height), canvas);
     }
 
+    /// A Seek is in flight or waits for the one that is.
+    fn seek_pending(&self) -> bool { self.next_seek.is_some() || self.seek_in_flight() }
+
     /// A Seek has been dispatched and has not landed (or timed out).
-    fn seek_pending(&self) -> bool {
+    fn seek_in_flight(&self) -> bool {
         self.controls.values().chain(self.dispatching.iter())
             .any(|pending| matches!(pending.kind, ControlKind::Seek))
     }
@@ -718,6 +726,16 @@ impl UriBackend {
                 attempt, command: pending.command, position,
             });
             self.picture_step(PictureEvent::Seeked);
+        }
+    }
+
+    /// The Seek that waited for the one in flight, now that it has landed, been refused or timed out.
+    fn send_next_seek(&mut self, mt: &MainThread) {
+        if self.seek_in_flight() { return; }
+        let (Some((command, time)), Some(attempt)) = (self.next_seek.take(), self.active) else { return };
+        let operation = Operation::Seek(time);
+        if let DispatchResult::Refused(failure) = UriBackend::dispatch(self, mt, attempt, command, operation) {
+            self.pending.push_back(DriverEvent::ControlRefused { attempt, command, operation, failure });
         }
     }
 
@@ -1058,6 +1076,7 @@ impl UriBackend {
                         self.audio_current = None;
                         self.dispatching = None;
                         self.controls.clear();
+                        self.next_seek = None;
                         self.loaded = false;
                         self.ready_held = false;
                         self.subtitle_off_at_load = false;
@@ -1270,6 +1289,12 @@ impl UriBackend {
             Operation::Pause if self.config.capabilities.pause =>
                 (UriCall::Pause { media_id }, Some(ControlKind::Transport), None),
             Operation::Seek(time) if self.config.capabilities.seek => {
+                if self.seek_in_flight() {
+                    // The older waiting command is superseded: the common owner takes only the
+                    // latest queued Seek's landing or refusal.
+                    self.next_seek = Some((command, time));
+                    return DispatchResult::Queued;
+                }
                 let Ok(position) = i64::try_from(time.as_millis()) else { return DispatchResult::Refused(Failure::Unsupported); };
                 (UriCall::Seek { media_id, position }, Some(ControlKind::Seek), None)
             }
@@ -1402,6 +1427,7 @@ impl UriBackend {
                 if pending.operation == Operation::Play { self.play_sent = false; }
             }
         }
+        self.send_next_seek(mt);
         self.pending.drain(..).collect()
     }
 }
@@ -2395,14 +2421,48 @@ mod tests {
         assert_eq!(rig.driver.poll(&rig.mt), [landed(&rig)]);
     }
 
+    /// The C3 (webOS 10.2.2), 2026-12-30: presses about 100 ms apart each sent a `seek`, no `seekDone`
+    /// could be matched to one of several, and all of them timed out after 15 s with the spinner up.
     #[test]
-    fn one_seekdone_never_picks_between_two_pending_seeks() {
+    fn a_burst_of_seeks_sends_one_at_a_time_and_ends_on_the_newest_target() {
         let mut rig = seeking();
-        assert_eq!(rig.driver.dispatch(&rig.mt, A, rig.command,
-            Operation::Seek(ContentTime::from_millis(90_000))), DispatchResult::Queued);
-        assert_eq!(rig.bus.calls("seek"), 2);
+        let commands: Vec<_> = [82_830, 87_830, 92_830].into_iter().enumerate().map(|(at, ms)| {
+            let command = CommandId::for_test(rig.command.get() + 1 + at as u64);
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, command,
+                Operation::Seek(ContentTime::from_millis(ms))), DispatchResult::Queued);
+            command
+        }).collect();
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+        assert_eq!(rig.bus.calls("seek"), 1, "nothing is sent over a seek in flight");
         rig.bus.say("subscribe", SEEK_DONE);
-        assert!(!any_landing(&rig.driver.poll(&rig.mt)), "which of the two it reports is unknown");
+        assert_eq!(rig.driver.poll(&rig.mt), [landed(&rig)]);
+        assert_eq!(rig.bus.calls("seek"), 2, "one follow-up, for the newest target alone");
+        rig.bus.say("subscribe", SEEK_DONE);
+        assert_eq!(rig.driver.poll(&rig.mt), [DriverEvent::SeekLanded { attempt: A,
+            command: commands[2], position: None }]);
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+        assert_eq!(rig.bus.calls("seek"), 2);
+    }
+
+    #[test]
+    fn a_waiting_seek_follows_a_refused_one_and_not_a_stop() {
+        let newer = |rig: &mut Rig| {
+            let command = CommandId::for_test(rig.command.get() + 1);
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, command,
+                Operation::Seek(ContentTime::from_millis(90_000))), DispatchResult::Queued);
+        };
+        let mut rig = seeking();
+        newer(&mut rig);
+        rig.bus.say("seek", r#"{"errorCode":-1,"returnValue":false,"errorText":"refused","mediaId":"m1"}"#);
+        rig.driver.poll(&rig.mt);
+        assert_eq!(rig.bus.calls("seek"), 2, "a refusal frees the way for the newer target");
+
+        let mut rig = seeking();
+        newer(&mut rig);
+        rig.driver.dispatch(&rig.mt, A, rig.command, Operation::Stop(StopReason::Stop));
+        rig.bus.say("subscribe", SEEK_DONE);
+        rig.driver.poll(&rig.mt);
+        assert_eq!(rig.bus.calls("seek"), 1, "a stopped attempt sends no more seeks");
     }
 
     #[test]
