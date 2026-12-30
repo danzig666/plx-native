@@ -7,8 +7,9 @@ either neighbor omit both, which leaves the three existing discs at exactly the 
 Settings → Video & playback has one per-profile option, **Instant D-pad seeking**, Off by
 default. Off preserves reveal → target → OK for Left/Right. On makes a fresh Left/Right press
 jump immediately by the configured Skip interval when the controls are hidden. With controls
-visible, it still previews and waits for OK. Holding the D-pad in this optional
-hidden-controls path does not start a scrub.
+visible, it still previews and waits for OK. In this fork the jump shows
+the controls, further presses keep jumping while they linger, and holding the key after its jump runs
+the scrubber's marker and seeks where it stands when the key is let go; Back cancels it.
 
 Dedicated **rewind/fast-forward** keys work independently of that option. A tap commits one
 Skip interval jump on release, without opening the controls or requiring OK. Waiting for the

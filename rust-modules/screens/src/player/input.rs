@@ -67,8 +67,8 @@ pub fn hud_visible(ps: &plx_media::route::PlaybackSession, now: u32, until: u32,
 /// then `Down` mid-hold — so the hold ends only after `SCRUB_RELEASE_DEBOUNCE_MS` passes without
 /// the same key returning (`appkit::held_key::HeldKey`). **Neither a hold's end nor a D-pad tap's keyup
 /// seeks:** the keys only move the TARGET, which stays pending (the film plays on underneath)
-/// until OK / PLAY takes it or BACK drops it — click-to-confirm. Only a pointer drag commits by
-/// itself, on its release. Dedicated FF/REW taps are handled by `seek_jump` before this release path.
+/// until OK / PLAY takes it or BACK drops it — click-to-confirm. Only a pointer drag, and in this
+/// fork a held instant jump (`seek_jump::hold_jump`), commits by itself, on its release. Dedicated FF/REW taps are handled by `seek_jump` before this release path.
 pub struct Scrub {
     /// The key-hold half — direction, the engaged ramp, the bounce debounce and the lost-keyup net —
     /// owned once in `appkit::held_key`, which the trailer transport's hold-to-scrub shares.

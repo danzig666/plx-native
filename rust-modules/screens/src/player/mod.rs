@@ -163,6 +163,8 @@ pub struct PlayerScreen {
     /// jumping with the transport showing where they land (`seek_jump::jump_key`). Any other key, a click
     /// or a gesture ends it (`end_jump_gesture`).
     jump_until: u32,
+    /// This fork: a held instant jump is running the scrub, and its release seeks (`seek_jump::hold_jump`).
+    jump_hold: bool,
     /// A dedicated FF/REW press that has not yet repeated or been released.
     transport_tap: bool,
     /// **The cadence a HELD Left/Right walks the open Chapters strip at.** The remote streams `Edge::Repeat` at
@@ -243,6 +245,7 @@ impl PlayerScreen {
             scrub: Scrub::IDLE,
             seek_burst: player_hud::seek_jump::SeekBurst::IDLE,
             jump_until: 0,
+            jump_hold: false,
             transport_tap: false,
             repeat: RepeatGate::IDLE,
             row: HudMotion::new(),
@@ -339,6 +342,7 @@ impl PlayerScreen {
     /// while a relative tap burst keeps its requested target. A real stop ends the session, so the
     /// burst, HUD timer, dismissal and Up Next countdown go with it.
     pub fn transport_reset(&mut self, for_reload: bool) {
+        self.jump_hold = false;
         self.transport_tap = false;
         self.auto_skip.reset();
         self.drawn_watch = None;
@@ -1138,9 +1142,10 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                 self.step_auto_skip(H::metadata(cx), *tick, fx);
                 // The scrub gesture's whole per-frame half — `app/run.rs`'s old
                 // per-loop-iteration block, now on this screen's own Tick: the continuous
-                // accelerating advance with its lost-keyup net. Neither it nor anything else on
-                // this Tick seeks: a key target waits for OK.
+                // accelerating advance with its lost-keyup net. A key target waits for OK;
+                // only a held instant jump's is taken on its release (this fork).
                 self.step_scrub_hold(H::session(cx), tick.ms);
+                self.settle_jump_hold(tick.ms, fx);
                 self.hold_the_transport_for_a_target(tick.ms);
                 self.publish();
                 Handled::Yes
@@ -1661,6 +1666,7 @@ impl PlayerScreen {
                 self.seek_burst.reset();
             }
             self.jump_until = 0;
+            self.jump_hold = false;
             self.drop_transport_tap();
         }
         // **A terminal failure owns the whole frame, so almost nothing may be driven on it.**

@@ -23,8 +23,38 @@ impl PlayerScreen {
     /// relative jump burst restarts from the playhead.
     pub(super) fn end_jump_gesture(&mut self) {
         self.transport_tap = false;
+        self.jump_hold = false;
         self.jump_until = 0;
         self.seek_burst.reset();
+    }
+
+    /// This fork: a held instant jump has ended (the release outlived the bounce window, or the keyup
+    /// was lost), so its target is taken: [`PlayerReq::CommitSeek`], which keeps a paused film paused.
+    pub(super) fn settle_jump_hold<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
+        if !self.jump_hold || self.scrub.key.dir != 0 { return; }
+        self.jump_hold = false;
+        self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
+        self.commit_scrub(false, fx);
+        self.publish();
+    }
+
+    /// This fork: a D-pad key held after its instant jump runs the shared scrub from where the jump
+    /// went; [`Self::settle_jump_hold`] seeks when it is let go. A repeat with no jump behind it does nothing.
+    fn hold_jump<H: AppLike>(&mut self, ps: &plx_media::route::PlaybackSession, forward: bool, now: u32,
+        fx: &mut Effects<'_, H>) {
+        if !self.jump_hold {
+            if now >= self.jump_until || !plx_media::player::duration_ns(ps).is_some_and(|dur| dur > 0) { return; }
+            self.seek_burst.reset();
+            self.scrub.begin(now, forward);
+            self.scrub.ns = plx_media::player::intended_pos_ns(ps);
+            self.scrub.reveal = true; // a hold let go before it travelled leaves no target
+            self.jump_hold = true;
+            self.hud.nav.focus = GROUP_SCRUB;
+            Self::repair_focus(fx, GROUP_SCRUB);
+        }
+        self.key_scrub_repeat(now);
+        self.hud.extend(now, input::HUD_LINGER_MS);
+        self.publish();
     }
 
     /// Another key has interrupted an FF/REW tap that has not been released: its armed scrub goes
@@ -83,6 +113,7 @@ impl PlayerScreen {
             }
             match edge {
                 Edge::Down => {
+                    self.jump_hold = false;
                     if self.scrub.key.bounce(now, forward) { return true; }
                     // Tap/hold is decided by the shared HeldKey's first hardware repeat.
                     // No seek is sent on Down: a hold must never begin with a committed jump.
@@ -127,17 +158,31 @@ impl PlayerScreen {
         if edge == Edge::Down { self.drop_transport_tap(); }
         // This fork: a transport an instant jump raised is still a jump's to use (`jump_until`), so a second
         // press jumps again instead of opening the scrubber.
-        let jumping = !self.hud.visible_at_press || now < self.jump_until;
+        let jumping = !self.hud.visible_at_press || now < self.jump_until || self.jump_hold;
         if instant_dpad_seeking != InstantDpadSeeking::On || !jumping {
             self.seek_burst.reset();
             self.jump_until = 0;
             return false;
         }
-        if edge == Edge::Down {
-            self.commit_jump(ps, forward, now, fx, interval);
-            self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
+        match edge {
+            // The key driver bounces mid-hold: the hold goes on.
+            Edge::Down if self.scrub.key.bounce(now, forward) => {}
+            // Any other press ends a hold still on: its target is taken, and the press means only that.
+            Edge::Down if self.jump_hold => {
+                self.scrub.key.disengage();
+                self.settle_jump_hold(now, fx);
+            }
+            Edge::Down => {
+                self.commit_jump(ps, forward, now, fx, interval);
+                self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
+            }
+            Edge::Repeat => self.hold_jump(ps, forward, now, fx),
+            Edge::Up if self.jump_hold => {
+                self.key_scrub_release(now);
+                self.publish();
+            }
+            Edge::Up => {}
         }
-        // The opt-in D-pad path is one immediate jump per fresh press, without a held scrub.
         true
     }
 }
@@ -519,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_jump_hidden_jumps_clamp_and_repeats_do_not_create_a_scrub() {
+    fn seek_jump_hidden_jumps_clamp_and_a_repeat_without_travel_leaves_no_target() {
         let _g = plx_base::testlock::serial();
         let playback = PlaybackFixture::new();
         let _interval =
@@ -534,6 +579,67 @@ mod tests {
             assert!(key(&playback.session, &mut page, sym, Edge::Up, 1_080).is_empty());
             assert!(!page.scrub.is_live());
         }
+    }
+
+    /// One frame at `now`, as the app's loop sends it; the requests it asked for.
+    fn tick(ps: &plx_media::route::PlaybackSession, page: &mut PlayerScreen, now: u32) -> Vec<PlayerReq> {
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        page.step_scrub_hold(ps, now);
+        page.settle_jump_hold(now, &mut Effects::<TestHost>::new(&mut out, MachineId::Instance(InstanceId(3)), &mut present));
+        out.into_iter().filter_map(|e| match e.fx { Fx::App(AppFx::Player(req)) => Some(req), _ => None }).collect()
+    }
+
+    /// The owner's report (2026-12-30): a held Left/Right made one jump and then did nothing.
+    #[test]
+    fn a_held_instant_jump_scrubs_and_seeks_on_release() {
+        let _g = plx_base::testlock::serial();
+        let playback = PlaybackFixture::new();
+        let ps = &playback.session;
+        super::super::overlay_tests::set_dpad_input(InstantDpadSeeking::On);
+        for (sym, forward) in [(consts::SDLK_RIGHT, true), (consts::SDLK_LEFT, false)] {
+            let mut page = PlayerScreen::new(EntryId(9), plx_appkit::player_hud::loaded::classic_for_test());
+            page.hud.dismissed = true;
+            assert_eq!(key(ps, &mut page, sym, Edge::Down, 1_000).len(), 1, "the press still jumps at once");
+            let mut now = 1_500;
+            while now < 1_750 {
+                assert!(key(ps, &mut page, sym, Edge::Repeat, now).is_empty());
+                assert!(tick(ps, &mut page, now + 10).is_empty(), "nothing is sent while the key is held");
+                now += 50;
+            }
+            let target = page.scrub.ns;
+            assert!(if forward { target > 40_000_000_000 } else { (0..40_000_000_000).contains(&target) }, "{target}");
+            assert!(key(ps, &mut page, sym, Edge::Up, now).is_empty());
+            // The key driver bounces mid-hold: the hold goes on and still sends nothing.
+            assert!(key(ps, &mut page, sym, Edge::Down, now + 10).is_empty());
+            assert!(tick(ps, &mut page, now + 80).is_empty());
+            assert!(key(ps, &mut page, sym, Edge::Up, now + 90).is_empty());
+            let target = page.scrub.ns;
+            assert_eq!(tick(ps, &mut page, now + 150), vec![PlayerReq::CommitSeek(target)], "one seek, on the release");
+            assert!(!page.scrub.is_live() && tick(ps, &mut page, now + 200).is_empty());
+            assert_eq!(key(ps, &mut page, sym, Edge::Down, now + 400).len(), 1, "and the next press jumps again");
+        }
+    }
+
+    #[test]
+    fn a_held_instant_jump_outlasts_the_linger_and_back_cancels_it() {
+        let _g = plx_base::testlock::serial();
+        let playback = PlaybackFixture::new();
+        let ps = &playback.session;
+        super::super::overlay_tests::set_dpad_input(InstantDpadSeeking::On);
+        let mut page = PlayerScreen::new(EntryId(9), plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.dismissed = true;
+        key(ps, &mut page, consts::SDLK_LEFT, Edge::Down, 1_000);
+        for now in (1_500..12_000).step_by(50) {
+            assert!(key(ps, &mut page, consts::SDLK_LEFT, Edge::Repeat, now).is_empty());
+            assert!(tick(ps, &mut page, now + 10).is_empty());
+        }
+        assert_eq!(page.scrub.ns, 0, "the marker ran to the start and stays there");
+        key(ps, &mut page, consts::SDLK_ESCAPE, Edge::Down, 12_010);
+        assert!(!page.scrub.is_live(), "BACK drops the target");
+        assert!(key(ps, &mut page, consts::SDLK_LEFT, Edge::Repeat, 12_020).is_empty());
+        assert!(key(ps, &mut page, consts::SDLK_LEFT, Edge::Up, 12_030).is_empty());
+        assert!(tick(ps, &mut page, 12_200).is_empty(), "and a cancelled hold seeks nowhere");
     }
 
     #[test]
