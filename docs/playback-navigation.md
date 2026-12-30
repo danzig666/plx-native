@@ -14,7 +14,7 @@ the scrubber's marker and seeks where it stands when the key is let go; Back can
 Dedicated **rewind/fast-forward** keys work independently of that option. A tap commits one
 Skip interval jump on release, without opening the controls or requiring OK. Waiting for the
 release lets a hold use the existing shared held-key mechanism without first seeking. A hold
-raises the scrubber, moves its pending target continuously and waits for OK; Back cancels it.
+raises the scrubber, moves its pending target continuously and, in this fork, seeks there when the key is let go; Back cancels it.
 
 Immediate jumps preserve pause. Fresh taps no more than 1.5 seconds apart accumulate from the
 last clamped requested target, including when reversing direction. An earlier keyframe landing

@@ -28,7 +28,7 @@ impl PlayerScreen {
         self.seek_burst.reset();
     }
 
-    /// This fork: a held instant jump has ended (the release outlived the bounce window, or the keyup
+    /// This fork: a held instant jump, or a held FF/REW, has ended (the release outlived the bounce window, or the keyup
     /// was lost), so its target is taken: [`PlayerReq::CommitSeek`], which keeps a paused film paused.
     pub(super) fn settle_jump_hold<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
         if !self.jump_hold || self.scrub.key.dir != 0 { return; }
@@ -36,6 +36,14 @@ impl PlayerScreen {
         self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
         self.commit_scrub(false, fx);
         self.publish();
+    }
+
+    /// Any other seek press ends a hold still on: its target is taken, and the press means only that.
+    fn end_jump_hold<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) -> bool {
+        if !self.jump_hold { return false; }
+        self.scrub.key.disengage();
+        self.settle_jump_hold(now, fx);
+        true
     }
 
     /// This fork: a D-pad key held after its instant jump runs the shared scrub from where the jump
@@ -113,8 +121,8 @@ impl PlayerScreen {
             }
             match edge {
                 Edge::Down => {
-                    self.jump_hold = false;
                     if self.scrub.key.bounce(now, forward) { return true; }
+                    if self.end_jump_hold(now, fx) { return true; }
                     // Tap/hold is decided by the shared HeldKey's first hardware repeat.
                     // No seek is sent on Down: a hold must never begin with a committed jump.
                     let seed = if self.scrub.is_live() && !self.scrub.reveal && !self.scrub.drag {
@@ -140,6 +148,8 @@ impl PlayerScreen {
                     self.hud.dismissed = false;
                     self.end_jump_gesture();
                     self.key_scrub_repeat(now);
+                    // This fork: the release of a held FF/REW seeks, as a held instant jump's does.
+                    self.jump_hold = self.scrub.key.engaged;
                     self.hud.extend(now, input::HUD_LINGER_MS);
                 }
                 Edge::Up => {
@@ -167,11 +177,7 @@ impl PlayerScreen {
         match edge {
             // The key driver bounces mid-hold: the hold goes on.
             Edge::Down if self.scrub.key.bounce(now, forward) => {}
-            // Any other press ends a hold still on: its target is taken, and the press means only that.
-            Edge::Down if self.jump_hold => {
-                self.scrub.key.disengage();
-                self.settle_jump_hold(now, fx);
-            }
+            Edge::Down if self.end_jump_hold(now, fx) => {}
             Edge::Down => {
                 self.commit_jump(ps, forward, now, fx, interval);
                 self.jump_until = now.saturating_add(input::HUD_LINGER_MS).max(1);
@@ -345,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_jump_ff_hold_scrubs_and_waits_for_ok_without_an_initial_seek() {
+    fn seek_jump_ff_hold_scrubs_and_seeks_on_release_without_an_initial_seek() {
         let _g = plx_base::testlock::serial();
         let playback = PlaybackFixture::new();
         super::super::overlay_tests::set_dpad_input(InstantDpadSeeking::Off);
@@ -357,9 +363,13 @@ mod tests {
         assert!(page.scrub.ns > 40_000_000_000);
         assert!(!page.hud.dismissed);
         assert!(key(&playback.session, &mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_610).is_empty());
-        page.step_scrub_hold(&playback.session, 1_800);
+        // The key driver bounces mid-hold: the hold goes on and still sends nothing.
+        assert!(key(&playback.session, &mut page, consts::WCODE_FASTFORWARD, Edge::Down, 1_620).is_empty());
+        assert!(tick(&playback.session, &mut page, 1_700).is_empty());
+        assert!(key(&playback.session, &mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_710).is_empty());
         let target = page.scrub.ns;
-        assert_eq!(key(&playback.session, &mut page, consts::SDLK_RETURN, Edge::Down, 1_810), vec![PlayerReq::SeekTo(target)]);
+        assert_eq!(tick(&playback.session, &mut page, 1_800), vec![PlayerReq::CommitSeek(target)]);
+        assert!(!page.scrub.is_live() && tick(&playback.session, &mut page, 1_900).is_empty());
     }
 
     #[test]
