@@ -1200,6 +1200,8 @@ live_checkouts() {
     if [ -n "$_c" ]; then
       printf '%s\n' "$_c" >> "$_cwds"
     elif kill -0 "$p" 2>/dev/null; then
+      # A zombie answers `kill -0` too: it has exited, has no cwd, and only waits for its parent.
+      case "$(ps -o stat= -p "$p" 2>/dev/null)" in Z*) continue ;; esac
       rm -f "$_cwds"; LIVE_CWDS=; LIVE_LIST=; return 1
     fi
   done

@@ -600,6 +600,25 @@ class BuildGcTests(unittest.TestCase):
             live.stdin.close()
             live.wait(timeout=5)
 
+    def test_a_builder_that_exited_but_is_not_reaped_yet_is_no_reason_to_refuse(self):
+        # A zombie is still in the process table (`pgrep` lists it, `kill -0` succeeds) but has no working
+        # directory, so it read as "a builder whose cwd cannot be read" and nothing was reclaimed.
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / "pid"
+            fixture = self.fixture(0, 0, pgrep_body=self.pid_file_stub(pidfile))
+            exited = subprocess.Popen([sys.executable, "-c", ""])
+            try:
+                deadline = time.monotonic() + 10
+                while not subprocess.run(["ps", "-o", "stat=", "-p", str(exited.pid)], capture_output=True,
+                                         text=True).stdout.strip().startswith("Z"):
+                    self.assertLess(time.monotonic(), deadline, "the child never became a zombie")
+                    time.sleep(0.02)
+                pidfile.write_text(str(exited.pid) + "\n")
+                result = self.run_gc(fixture, "--lanes")
+            finally:
+                exited.wait(timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_live_external_lane_tree_survives_even_with_its_worktree_gone(self):
         # `fleet-plan` points a worker's CARGO_TARGET_DIR at $PLX_FLEET_DIR/<lane>, and the
         # documented teardown order is: remove the worktrees, then `--orphans`. A lane whose last
