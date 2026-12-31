@@ -712,7 +712,7 @@ fn rejected_route_effect_restores_the_whole_applied_projection() {
     );
     assert_eq!(restored.contract.ceiling, Some(crate::abr::Rung::P480.ceiling()));
     assert_eq!(restored.audio.as_ref().map_or(0, |a| a.sid), 17);
-    assert_eq!(restored.subtitle_sid, 23);
+    assert_eq!(restored.subtitle.sid, 23);
     assert_eq!(restored.stream_vcodec, "h264");
     assert_eq!(restored.stream_acodec, "aac");
     assert!(!restored.auto_original_watched);
@@ -774,7 +774,7 @@ fn hls_commit_during_a_staged_user_contract_merges_only_physical_fields() {
         restored.audio.as_ref().map_or(0, |a| a.sid), 17,
         "unaccepted track leaked into applied route"
     );
-    assert_eq!(restored.subtitle_sid, 23);
+    assert_eq!(restored.subtitle.sid, 23);
 
     install_route_projection(&mut ps, &previous);
     restore_quality(Quality::Original);
@@ -1544,10 +1544,14 @@ fn a_retry_keeps_the_subtitle_offset_a_new_item_does_not() {
     crate::player::reset_subtitle();
     crate::player::set_subtitle_offset(2_000);
     let retry = RetryContext {
-            direct_play_mode: DirectPlayMode::Auto,
+        direct_play_mode: DirectPlayMode::Auto,
+        uri_engine: plx_plex::plex::session::UriEngine::Off,
         resume_ns: 0,
         candidate_purpose: CandidatePurpose::ReopenCurrent,
-        selection: Some(HeldSelection { part_id: 0, audio_sid: 17, sub_sid: 23 }),
+        selection: Some(HeldSelection {
+            part_id: 0, audio_sid: 17, sub_sid: 23,
+            sub_put: plx_plex::plex::SubtitleSelection::Stream(23),
+        }),
         sub_offset_ms: crate::player::subtitle_offset_ms(),
         suppress_enhancement: false,
         sub_mode: SubMode::Track,
@@ -1611,9 +1615,13 @@ fn a_refused_retry_keeps_its_position_and_full_request_for_the_next_quality() {
         current_retry_context(&ps, 3_600_000_000_000),
         RetryContext {
             direct_play_mode: DirectPlayMode::Auto,
+            uri_engine: plx_plex::plex::session::UriEngine::Off,
             resume_ns: 3_600_000_000_000,
             candidate_purpose: CandidatePurpose::ReopenCurrent,
-            selection: Some(HeldSelection { part_id: 0, audio_sid: 17, sub_sid: 23 }),
+            selection: Some(HeldSelection {
+            part_id: 0, audio_sid: 17, sub_sid: 23,
+            sub_put: plx_plex::plex::SubtitleSelection::Stream(23),
+        }),
             sub_offset_ms: 0,
             suppress_enhancement: false,
             sub_mode: SubMode::Track,
@@ -2816,8 +2824,7 @@ fn retry_after_start_failure_suppresses_enhancement() {
 /// PlayQueue POST always, then the `hasMDE=1` direct-play probe, the transcode `/decision` and
 /// the track-selection PUT only where the scenario reaches them (two for a probe that settles on
 /// a direct play, three for a fixed-rung re-encode, four where a probe is followed by a transcode
-/// decision and its PUT). The mock fails the test when it is told to expect more than the code
-/// sends, rather than idling on its deadline while holding the serial lock.
+/// decision and its PUT). The mock fails the test on a wrong count.
 #[cfg(feature = "devtriggers")]
 fn cold_audio_resolve(
     name: &'static str,
@@ -3627,9 +3634,7 @@ fn wire_shape(requests: &[String]) -> Vec<String> {
 /// plans to be one: no URI source, the same route, the same wire. Returns Standard's plan and requests
 /// for the caller to say what Standard did.
 ///
-/// `expected_requests` is the WHOLE wire Standard makes: the mock PMS stops at that many, so a smaller
-/// count compares only whichever requests raced in first (the PlayQueue POST is asked beside the
-/// selection PUT), and the same file then passes or fails at random.
+/// `expected_requests` is the WHOLE wire Standard makes: the mock PMS fails the test on a wrong count.
 #[cfg(feature = "devtriggers")]
 fn experimental_plays_as_standard(
     name: &'static str,
@@ -3700,7 +3705,9 @@ fn experimental_offers_an_original_that_standard_direct_plays() {
 #[cfg(feature = "devtriggers")]
 fn an_opted_in_auto_play_on_a_remote_link_says_why_the_original_stayed_in_standard() {
     use plx_plex::plex::session::UriEngine;
-    let (plan, _) = uri_engine_resolve("uri-decline-auto-remote", UriEngine::On, 4, MDE_DIRECTPLAY,
+    // Auto also probes the remote Part, over curl.
+    let probes = usize::from(plx_net::net::global_init() && crate::curlio::available());
+    let (plan, _) = uri_engine_resolve("uri-decline-auto-remote", UriEngine::On, 4 + probes, MDE_DIRECTPLAY,
         vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, _| {
             env.quality = Quality::Auto;
             plx_plex::plex::client_for(env.sid).expect("registered")
@@ -3962,6 +3969,7 @@ fn uri_only_external_sidecar_qualifies_and_restores_on_landing_while_refused_pla
         assert!(ps.cur_sub_sidecar && ps.cur_sub_client_drawable, "{label}");
         assert_eq!(ps.cur_sub_ordinal, -1, "{label}");
         reset_player_control_for_test(&ps);
+        crate::player::sidecar::wait_download_for_test();
         crate::player::sidecar::reset();
     }
 
@@ -4037,6 +4045,7 @@ fn uri_only_external_sidecar_qualifies_and_restores_on_landing_while_refused_pla
         let retry = current_retry_context(&ps, 12_000_000_000);
         assert_eq!(retry.selection.map(|s| s.sub_sid), Some(11_782_920));
         clear_track_selection(&mut ps);
+        crate::player::sidecar::wait_download_for_test();
         crate::player::sidecar::reset();
 
         let (restored_plan, _) = cold_part_resolve_held(
@@ -4078,6 +4087,7 @@ fn uri_only_external_sidecar_qualifies_and_restores_on_landing_while_refused_pla
         assert!(crate::player::sidecar::selected(), "sidecar is restored after foreground resume");
         assert_eq!(cur_sub_sid(&ps), 11_782_920);
         reset_player_control_for_test(&ps);
+        crate::player::sidecar::wait_download_for_test();
         crate::player::sidecar::reset();
 
         // Control: an active burned embedded subtitle (or unrenderable external PGS) still refuses as SubtitleBurn.
@@ -4156,6 +4166,49 @@ fn confirm_uri_sidecar_pick_updates_session_selection_and_resets_offset_on_chang
     assert_eq!(crate::player::subtitle_offset_ms(), -800);
     crate::player::set_subtitle_offset(0);
     crate::player::sidecar::reset();
+}
+
+/// A subtitle the URI driver confirmed is part of the applied route: a resolve cancelled afterwards (a
+/// speed change, then an app switch) puts back that pick, not the Forced only it replaced.
+#[test]
+fn a_cancelled_resolve_keeps_the_subtitle_the_uri_driver_confirmed() {
+    let confirms: [(fn(&mut PlaybackSession), _); 2] = [
+        (|ps| confirm_uri_subtitle_pick(ps, -1, 0, None, false), (0, SubMode::Off)),
+        (|ps| confirm_uri_sidecar_pick(ps, 81, None), (81, SubMode::Track)),
+    ];
+    for (confirm, picked) in confirms {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        ps.cur_sub_sid = 55;
+        ps.sub_mode = SubMode::ForcedOnly;
+        reset_player_control_for_test(&ps);
+        PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner()).phase = ControlPhase::Stable;
+
+        confirm(&mut ps);
+        begin_playback_request().expect("a new resolve");
+        cancel_playback_request(&mut ps, true);
+        assert_eq!((cur_sub_sid(&ps), cur_sub_mode(&ps)), picked);
+        reset_player_control_for_test(idle_session_for_test());
+    }
+}
+
+/// So is an audio track it confirmed, with no other change in progress.
+#[test]
+fn a_cancelled_resolve_keeps_the_audio_the_uri_driver_confirmed() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let track = |sid, ordinal| CarriedAudio {
+        sid, ordinal, codec: "aac".into(), channels: 2, can_normalize_loudness: false, immersive: false,
+        sample_rate: 0, bit_depth: 0, dts_extension: false,
+    };
+    ps.cur_audio = Some(track(41, 0));
+    reset_player_control_for_test(&ps);
+
+    confirm_uri_audio_pick(&mut ps, track(42, 1), None);
+    begin_playback_request().expect("a new resolve");
+    cancel_playback_request(&mut ps, true);
+    assert_eq!(cur_audio_sid(&ps), 42);
+    reset_player_control_for_test(idle_session_for_test());
 }
 
 /// The guards that skip qualification altogether leave a reason too, and a play the URI engine took
@@ -4249,41 +4302,76 @@ fn experimental_offers_a_profile_8_file_whose_base_layer_the_frozen_decision_adm
 #[cfg(feature = "devtriggers")]
 fn experimental_leaves_a_dolby_vision_mkv_on_standard_where_the_tv_reads_no_dolby_vision_in_matroska() {
     use plx_plex::plex::session::UriEngine;
-    let resolve = |dv_matroska: bool| uri_engine_resolve("uri-optin-p8-mkv", UriEngine::On, 1, MDE_DIRECTPLAY,
+    let resolve = |expected_requests, dv_matroska| uri_engine_resolve("uri-optin-p8-mkv", UriEngine::On, expected_requests, MDE_DIRECTPLAY,
         vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, item| {
             env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
             env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
             std::sync::Arc::make_mut(&mut env.caps).dv_matroska = dv_matroska;
             item.dovi = p8();
         }).0;
-    let before_10 = resolve(false);
+    let before_10 = resolve(2, false);
     assert!(COLD_PART.ends_with(".mkv") && before_10.src_dv_decision.presentation.declared().is_some(),
         "the premise: an MKV Standard plays as Dolby Vision");
     assert!(before_10.uri_original.is_none(), "kept on Standard");
     assert_eq!(before_10.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer));
-    assert!(resolve(true).uri_original.is_some(), "a set whose Matroska demuxer reads Dolby Vision is offered it");
+    assert!(resolve(1, true).uri_original.is_some(), "a set whose Matroska demuxer reads Dolby Vision is offered it");
 }
 
-/// A Profile 7 Feed converts plays as Dolby Vision only on Standard: the TV's own pipeline shows its
-/// base layer whatever the container or firmware, so it stays on Standard even where Matroska
-/// Dolby Vision is read.
+/// A Profile 7 Feed converts plays as Dolby Vision only on Standard where the table has no `TRUEHD` row
+/// (LG's own demuxers show its base layer, even where Matroska Dolby Vision is read) and, with the row,
+/// before webOS 10.3, in MP4 as in MKV.
 #[test]
 #[cfg(feature = "devtriggers")]
 fn experimental_leaves_a_profile_7_feed_converts_on_standard() {
     use plx_plex::plex::session::UriEngine;
     let p7 = plx_data::metadata::Dovi { present: true, profile: 7, bl_compat: 6, el_present: true,
         ..plx_data::metadata::Dovi::NONE };
-    let (plan, _) = uri_engine_resolve("uri-optin-p7", UriEngine::On, 1, MDE_DIRECTPLAY,
-        vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, item| {
+    const MP4: &str = "/library/parts/36013/1/file.mp4";
+    for (part, tag, from_10_3, truehd_row) in [(COLD_PART, "uri-optin-p7-mkv", true, false),
+        (MP4, "uri-optin-p7-mp4", true, false), (COLD_PART, "uri-optin-p7-mkv-old", false, true),
+        (MP4, "uri-optin-p7-mp4-old", false, true)] {
+        let (plan, _) = uri_engine_part_resolve(part, tag, UriEngine::On, 2, MDE_DIRECTPLAY,
+            vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, item| {
+                env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
+                env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
+                let caps = std::sync::Arc::make_mut(&mut env.caps);
+                caps.dv_matroska = from_10_3;
+                if truehd_row { caps.audio_channels.insert("truehd".into(), 8); }
+                item.dovi = p7;
+            });
+        assert!(p7.converts_to_p81() && plan.src_dv_decision.presentation.declared().is_some(),
+            "the premise: Feed converts it and Standard declares it ({tag})");
+        assert!(plan.uri_original.is_none(), "{tag}");
+        assert_eq!(plan.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer), "{tag}");
+    }
+}
+
+/// On a set with a `TRUEHD` row the demuxers may be the patched ones that carry Profile 7, so an MKV or an
+/// MP4 is offered, but only as Dolby Vision: the driver holds the play to what the service reports. A
+/// Profile 8 needs no such condition.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn experimental_offers_a_profile_7_as_dolby_vision_only_where_the_demuxer_may_be_patched() {
+    use plx_plex::plex::session::UriEngine;
+    let p7 = plx_data::metadata::Dovi { present: true, profile: 7, bl_compat: 6, el_present: true,
+        ..plx_data::metadata::Dovi::NONE };
+    let resolve = |part, tag, dovi| uri_engine_part_resolve(part, tag, UriEngine::On, 1, MDE_DIRECTPLAY,
+        vec![cold_track(1, "truehd", "eng", true, "")], "truehd", |env, item| {
             env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
             env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
-            std::sync::Arc::make_mut(&mut env.caps).dv_matroska = true;
-            item.dovi = p7;
-        });
-    assert!(p7.converts_to_p81() && plan.src_dv_decision.presentation.declared().is_some(),
-        "the premise: Feed converts it and Standard declares it");
-    assert!(plan.uri_original.is_none());
-    assert_eq!(plan.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer));
+            let caps = std::sync::Arc::make_mut(&mut env.caps);
+            caps.dv_matroska = true;
+            caps.audio_channels.insert("truehd".into(), 8);
+            item.dovi = dovi;
+        }).0;
+    for (part, tag) in [(COLD_PART, "uri-optin-p7-mkv-patched"),
+        ("/library/parts/36013/1/file.mp4", "uri-optin-p7-mp4-patched")] {
+        let seven = resolve(part, tag, p7);
+        assert_eq!(seven.uri_decline, None, "{part}");
+        assert!(seven.uri_original.as_ref().expect("offered").source.dolby_vision_expected(), "{part}");
+    }
+    let eight = resolve(COLD_PART, "uri-optin-p8-truehd", p8());
+    assert!(!eight.uri_original.as_ref().expect("offered").source.dolby_vision_expected());
 }
 
 /// On a set with a `TRUEHD` row its Matroska demuxer may be the patched one that carries Profile 7, so the
@@ -4331,11 +4419,11 @@ fn experimental_keeps_an_audio_codec_the_set_cannot_decode_in_standard() {
 fn experimental_leaves_dts_on_standard_when_edid_disables_dts_unless_restored() {
     use plx_os::devcaps::edid::EdidDts;
     use plx_plex::plex::session::UriEngine;
-    let resolve = |tag, edid_dts, dts_restored| {
+    let resolve = |tag, expected_requests, edid_dts, dts_restored| {
         uri_engine_resolve(
             tag,
             UriEngine::On,
-            1,
+            expected_requests,
             MDE_DIRECTPLAY,
             vec![cold_track(1, "dca", "eng", true, "")],
             "dca",
@@ -4351,17 +4439,17 @@ fn experimental_leaves_dts_on_standard_when_edid_disables_dts_unless_restored() 
         .0
     };
 
-    let blocked = resolve("uri-edid-no-dts", EdidDts::Unsupported, false);
+    let blocked = resolve("uri-edid-no-dts", 2, EdidDts::Unsupported, false);
     assert!(blocked.uri_original.is_none());
     assert_eq!(blocked.uri_decline, Some(crate::route::uri_preflight::UriDecline::PipelineNoDts));
 
-    let restored = resolve("uri-edid-dts-restored", EdidDts::Unsupported, true);
+    let restored = resolve("uri-edid-dts-restored", 1, EdidDts::Unsupported, true);
     assert!(restored.uri_original.is_some(), "dts_restore_plus must keep URI DTS enabled");
 
-    let supported = resolve("uri-edid-dts-supported", EdidDts::Supported, false);
+    let supported = resolve("uri-edid-dts-supported", 1, EdidDts::Supported, false);
     assert!(supported.uri_original.is_some());
 
-    let unknown = resolve("uri-edid-dts-unknown", EdidDts::Unknown, false);
+    let unknown = resolve("uri-edid-dts-unknown", 1, EdidDts::Unknown, false);
     assert!(unknown.uri_original.is_some(), "pre-webOS 8 or probe failure fails open");
 }
 
@@ -4389,7 +4477,7 @@ fn dts_plays_in_the_tv_player_without_the_opt_in_and_is_converted_where_it_canno
     let native = resolve("dts-tv-player", "dca", 1, MDE_DIRECTPLAY, true, false);
     assert!(native.uri_original.is_some(), "declined: {:?}", native.uri_decline);
 
-    let converted = resolve("dts-tv-player-declined", "dca", 3, MDE_DIRECTPLAY, true, true);
+    let converted = resolve("dts-tv-player-declined", "dca", 4, MDE_DIRECTPLAY, true, true);
     assert!(converted.uri_original.is_none());
     assert_eq!(converted.uri_decline, Some(UriDecline::NotOffered));
     assert!(!converted.url.contains("/library/parts/"), "Feed is never handed the DTS: {}", converted.url);
@@ -4438,6 +4526,322 @@ fn experimental_offers_a_truehd_original_only_on_a_set_with_a_truehd_row() {
     let stock = resolve("uri-truehd-standard-stock", UriEngine::Off, 2, None);
     assert!(standard.uri_original.is_none());
     assert_eq!(standard.feed_audio_ordinal, stock.feed_audio_ordinal, "the row changes nothing the app feeds itself");
+}
+
+/// This fork, a set that only makes DTS audible through its own player: on Feed (an embedded subtitle) DTS
+/// is the server's to convert, and dropping the subtitle or picking the DTS track with none returns to that
+/// player with the engine setting on Standard.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn dts_returns_to_the_tv_player_from_feed_without_the_opt_in() {
+    use plx_plex::plex::session::UriEngine;
+    let (plan, _) = uri_engine_resolve("dts-reentry", UriEngine::Off, 1, MDE_DIRECTPLAY,
+        vec![cold_track(1, "dca", "eng", true, ""), cold_track(2, "ac3", "eng", false, "")], "dca", |env, item| {
+            item.audio.iter_mut().for_each(|track| track.channels = 6);
+            env.caps = std::sync::Arc::new(dts_caps());
+            env.edid_dts = plx_os::devcaps::edid::EdidDts::Supported;
+            env.dts_wants_tv_player = true;
+        });
+    assert!(plan.uri_original.is_some(), "{:?}", plan.uri_decline);
+    let mut ps = PlaybackSession::IDLE;
+    let _g = test_support::fresh_registry(&mut ps);
+    ps.install_backends(plx_playback_contract::BackendSet::BOTH);
+    ps.install_uri_preflight_port(Some(production_uri_port()));
+    ps.begin_attempt(std::sync::Arc::new(dts_caps()));
+    apply_plan(&mut ps, plan, "rk-dts");
+    ps.begin_attempt_view(RouteStartAttempt::fixture(), crate::player::attempt_view::Backend::Feed);
+    let track = |sid, codec: &str| CarriedAudio { sid, ordinal: sid as i32 - 1, codec: codec.into(), channels: 6,
+        can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 0, dts_extension: false };
+    let (dts, ac3) = (track(1, "dca"), track(2, "ac3"));
+
+    ps.cur_audio = Some(dts.clone());
+    (ps.cur_sub_sid, ps.cur_sub_sidecar) = (77, false);
+    assert!(audio_converted_by_server(&ps, "dca", 6, 48_000), "Feed's DTS is silent, so the server converts it");
+    assert!(feed_subtitle_pick_reenters_uri(&ps, 0, None), "subtitles off: back to the TV's player");
+    assert!(!feed_subtitle_pick_reenters_uri(&ps, 88, None), "another embedded one stays");
+    assert!(!feed_audio_pick_reenters_uri(&ps, &dts), "not under an embedded subtitle");
+    assert!(feed_pair_pick_reenters_uri(&ps, &dts, 0, None));
+
+    ps.cur_audio = Some(ac3.clone());
+    assert!(!feed_subtitle_pick_reenters_uri(&ps, 0, None), "AC-3 plays in Standard as before");
+    ps.cur_sub_sid = 0;
+    assert!(feed_audio_pick_reenters_uri(&ps, &dts) && !feed_audio_pick_reenters_uri(&ps, &ac3));
+    assert!(!audio_converted_by_server(&ps, "dca", 6, 48_000));
+
+    ps.uri_plays_dts = false;
+    assert!(!feed_audio_pick_reenters_uri(&ps, &dts), "any other set keeps DTS in Standard");
+    assert!(audio_track_direct_plays(&ps, "dca", 6, 48_000));
+}
+
+fn dts_caps() -> plx_os::devcaps::Caps {
+    let mut caps = plx_os::devcaps::Caps::assumed();
+    caps.audio = "aac,ac3,eac3,dts".into();
+    caps.audio_channels.insert("dts".into(), 6);
+    caps
+}
+
+/// Issue #1927: with Experimental enabled on a set whose device table carries a `TRUEHD` row,
+/// TrueHD must not be labeled "Converted by your server" in Auto mode (either on URI or after
+/// falling back to Feed with no embedded subtitle), and switching back to TrueHD from Feed must
+/// re-enter URI via `ViewerReconfigure::SourceAudio` instead of staying trapped on Feed.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn experimental_truehd_menu_and_feed_reentry() {
+    use crate::route::uri_preflight::UriDecline;
+    use plx_plex::plex::session::UriEngine;
+
+    let (plan, _) = uri_engine_resolve(
+        "uri-truehd-reentry",
+        UriEngine::On,
+        1,
+        MDE_DIRECTPLAY,
+        vec![
+            cold_track(1, "truehd", "eng", true, ""),
+            cold_track(2, "ac3", "eng", false, ""),
+        ],
+        "truehd",
+        |env, item| {
+            item.audio[0].channels = 8;
+            item.audio[1].channels = 6;
+            let mut caps = (*env.caps).clone();
+            caps.audio_channels.insert("truehd".into(), 8);
+            caps.dts_restored = true;
+            env.caps = std::sync::Arc::new(caps);
+        },
+    );
+    assert!(plan.uri_original.is_some(), "sanity: TrueHD qualifies on Experimental: {:?}", plan.uri_decline);
+    assert_eq!(plan.uri_decline, None::<UriDecline>);
+
+    let mut caps = plx_os::devcaps::Caps::assumed();
+    caps.audio_channels.insert("truehd".into(), 8);
+    caps.dts_restored = true;
+    let caps = std::sync::Arc::new(caps);
+
+    let mut ps = PlaybackSession::IDLE;
+    let _g = test_support::fresh_registry(&mut ps);
+    ps.install_backends(plx_playback_contract::BackendSet::BOTH);
+    ps.install_uri_preflight_port(Some(production_uri_port()));
+    ps.begin_attempt(caps);
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    if let Some(playing) = plan.playing.clone() {
+        assert!(meta.run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(playing))));
+    }
+    apply_plan(&mut ps, plan, "rk-truehd");
+    ps.begin_attempt_view(
+        RouteStartAttempt::fixture(),
+        crate::player::attempt_view::Backend::Feed,
+    );
+    ps.request = Some(PlaybackRequest {
+        sid: ps.cur_sid,
+        rk: "rk-truehd".into(),
+        part: "/library/parts/36013/1/file.mkv".into(),
+        vcodec: "hevc".into(),
+        acodec: "truehd".into(),
+        title: "Film".into(),
+        ctx: String::new(),
+        preview: false,
+        live: None,
+        version: None,
+        show_rk: String::new(),
+        adopted_play_queue: None,
+    });
+    ps.bind_source_selection(SourceSelection {
+        server: ps.cur_sid,
+        part_id: 36013,
+        audio_sid: 2,
+        subtitle_sid: 0,
+        audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+    });
+
+    let truehd_track = CarriedAudio {
+        sid: 1, ordinal: 0, codec: "truehd".into(), channels: 8,
+        can_normalize_loudness: false, immersive: true, sample_rate: 48_000, bit_depth: 24,
+        dts_extension: false,
+    };
+    let ac3_track = CarriedAudio {
+        sid: 2, ordinal: 1, codec: "ac3".into(), channels: 6,
+        can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 0,
+        dts_extension: false,
+    };
+
+    assert!(
+        !audio_converted_by_server(&ps, "truehd", 8, 48_000),
+        "Experimental with a TRUEHD row plays TrueHD directly on URI instead of converting on the server"
+    );
+    assert!(
+        !audio_converted_by_server(&ps.publication(), "truehd", 8, 48_000),
+        "published screen sessions must preserve Experimental URI readiness for the track menu mark"
+    );
+    assert!(feed_audio_pick_reenters_uri(&ps, &truehd_track));
+    assert!(!feed_audio_pick_reenters_uri(&ps, &ac3_track), "Feed already direct-plays AC-3");
+
+    // With an embedded subtitle active on Feed, URI cannot carry it: TrueHD stays server-converted
+    // and picking TrueHD alone stays on Feed, whereas turning subtitles Off or pairing TrueHD+Off
+    // re-enters URI.
+    ps.cur_sub_sid = 77;
+    ps.cur_sub_sidecar = false;
+    ps.cur_sub_client_drawable = true;
+    assert!(audio_converted_by_server(&ps, "truehd", 8, 48_000));
+    assert!(!feed_audio_pick_reenters_uri(&ps, &truehd_track));
+    assert!(feed_subtitle_pick_reenters_uri(&ps, 0, None));
+    assert!(!feed_subtitle_pick_reenters_uri(&ps, 88, None), "embedded-to-embedded stays on Feed");
+    assert!(feed_pair_pick_reenters_uri(&ps, &truehd_track, 0, None));
+    ps.cur_sub_sid = 0;
+
+    // A Profile 7 MP4 stays in Standard (DolbyVisionBaseLayer), so TrueHD is server-converted there.
+    let saved_part = std::mem::replace(&mut ps.cur_part, "/library/parts/36013/1/file.mp4".into());
+    ps.src_dovi = plx_data::metadata::Dovi { present: true, profile: 7, el_present: true, ..Default::default() };
+    ps.src_dv_decision = frozen_dv_decision(
+        plx_plex::plex::session::DolbyVisionMode::Auto,
+        plx_os::devcaps::dv::DvCapability::Supported,
+        ps.src_dovi,
+        "hevc",
+    );
+    assert!(audio_converted_by_server(&ps, "truehd", 8, 48_000));
+    assert!(!feed_audio_pick_reenters_uri(&ps, &truehd_track));
+    ps.cur_part = saved_part;
+    ps.src_dovi = plx_data::metadata::Dovi::NONE;
+    ps.src_dv_decision = plx_data::metadata::DvDecision::NONE;
+
+    // Under Standard (UriEngine::Off), TrueHD stays server-converted and Feed never re-enters URI.
+    set_uri_engine_for_test(&mut ps, UriEngine::Off);
+    assert!(audio_converted_by_server(&ps, "truehd", 8, 48_000));
+    assert!(!feed_audio_pick_reenters_uri(&ps, &truehd_track));
+    assert!(!request_viewer_reconfigure(
+        &mut ps,
+        &mut meta,
+        ViewerReconfigure::SourceAudio(1),
+        Some(831_000_000_000),
+        Some(false),
+    ));
+    set_uri_engine_for_test(&mut ps, UriEngine::On);
+
+    // Remote + Quality::Auto (even on progressive MKV without HLS): build_stream declines URI
+    // Original with AutoOnNonLocalLink, so TrueHD must stay marked converted and not trigger a
+    // doomed Feed->URI reconfigure.
+    let mut remote_ps = ps.publication();
+    remote_ps.uri_auto_blocked = true;
+    remote_ps.cur_quality_auto = true;
+    assert!(!uri_audio_direct_plays(&remote_ps, "truehd", 8));
+    assert!(audio_converted_by_server(&remote_ps, "truehd", 8, 48_000));
+    remote_ps.cur_quality_auto = false;
+    assert!(uri_audio_direct_plays(&remote_ps, "truehd", 8));
+    assert!(!audio_converted_by_server(&remote_ps, "truehd", 8, 48_000));
+
+    // Active audio that URI cannot carry (e.g. app-decoded FLAC or DTS dropped by EDID):
+    // clearing an embedded subtitle blocker must stay on Feed's in-place subtitle change instead
+    // of triggering a doomed Feed->URI reconfigure.
+    let mut flac_ps = ps.publication();
+    flac_ps.cur_sub_sid = 81;
+    flac_ps.cur_sub_sidecar = false;
+    flac_ps.cur_audio = Some(CarriedAudio {
+        sid: 3,
+        ordinal: 2,
+        codec: "flac".into(),
+        channels: 6,
+        can_normalize_loudness: false,
+        immersive: false,
+        sample_rate: 48_000,
+        bit_depth: 24,
+        dts_extension: false,
+    });
+    assert!(!feed_subtitle_pick_reenters_uri(&flac_ps, 0, None));
+    assert!(!feed_pair_pick_reenters_uri(
+        &flac_ps,
+        flac_ps.cur_audio.as_ref().unwrap(),
+        0,
+        None
+    ));
+    let mut dts_blocked_ps = ps.publication();
+    dts_blocked_ps.cur_sub_sid = 81;
+    dts_blocked_ps.cur_sub_sidecar = false;
+    dts_blocked_ps.uri_edid_dts_unsupported = true;
+    let mut no_dts_restore_caps = (*ps.attempt_caps()).clone();
+    no_dts_restore_caps.dts_restored = false;
+    dts_blocked_ps.begin_attempt(std::sync::Arc::new(no_dts_restore_caps));
+    dts_blocked_ps.cur_audio = Some(CarriedAudio {
+        sid: 4,
+        ordinal: 3,
+        codec: "dca".into(),
+        channels: 6,
+        can_normalize_loudness: false,
+        immersive: false,
+        sample_rate: 48_000,
+        bit_depth: 0,
+        dts_extension: false,
+    });
+    assert!(!feed_subtitle_pick_reenters_uri(&dts_blocked_ps, 0, None));
+
+    // On Feed re-entry, SourceAudio must carry the active Feed subtitle (`cur_sub_sid == 0`)
+    // rather than a withheld embedded `source_selection.subtitle_sid`, and SourceSubtitle must
+    // carry the active Feed audio (`cur_audio.sid == 2` stand-in) rather than pre-stand-in
+    // `source_selection.audio_sid == 1`.
+    let test_sid = cur_sid(&ps);
+    ps.source_selection = Some(SourceSelection {
+        server: test_sid,
+        part_id: 36013,
+        audio_sid: 1,
+        subtitle_sid: 81,
+        audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+    });
+    ps.cur_sub_sid = 0;
+    assert!(
+        request_viewer_reconfigure(
+            &mut ps,
+            &mut meta,
+            ViewerReconfigure::SourceAudio(1),
+            Some(831_000_000_000),
+            Some(false),
+        ),
+        "switching back to TrueHD from Feed with Experimental on must accept SourceAudio reconfigure"
+    );
+    assert_eq!(
+        ps.carried_selection.map(|s| (s.audio_sid, s.sub_sid)),
+        Some((1, 0)),
+        "Feed->URI SourceAudio must carry cur_sub_sid (0), not withheld source_selection.subtitle_sid (81)"
+    );
+    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
+    let _ = pump_play(&mut ps, &mut meta);
+
+    // Now test SourceSubtitle from Feed with smart-DP stand-in audio (cur_audio=2, source_selection=1).
+    let feed_attempt2 = claim_route_start_attempt(begin_route_start().expect("route start tx"))
+        .expect("claim route start");
+    assert!(settle_route_start(&mut ps, feed_attempt2, RouteStartResult::Started));
+    ps.begin_attempt_view(feed_attempt2, crate::player::attempt_view::Backend::Feed);
+    ps.source_selection = Some(SourceSelection {
+        server: test_sid,
+        part_id: 36013,
+        audio_sid: 1,
+        subtitle_sid: 81,
+        audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+    });
+    ps.cur_audio = Some(CarriedAudio {
+        sid: 2,
+        ordinal: 1,
+        codec: "ac3".into(),
+        channels: 6,
+        can_normalize_loudness: false,
+        immersive: false,
+        sample_rate: 48_000,
+        bit_depth: 0,
+        dts_extension: false,
+    });
+    ps.cur_sub_sid = 81;
+    ps.sub_mode = SubMode::Track;
+    assert!(request_viewer_reconfigure(
+        &mut ps,
+        &mut meta,
+        ViewerReconfigure::SourceSubtitle { sid: 0, mode: SubMode::Off, forced_lang: None },
+        Some(831_000_000_000),
+        Some(false),
+    ));
+    assert_eq!(
+        ps.carried_selection.map(|s| (s.audio_sid, s.sub_sid)),
+        Some((2, 0)),
+        "Feed->URI SourceSubtitle must carry active cur_audio.sid (2), not pre-stand-in source_selection.audio_sid (1)"
+    );
+    assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
+    let _ = pump_play(&mut ps, &mut meta);
 }
 
 /// Standard may decode a codec in the APP (the lossy rows, `Caps::app_lossy_in_force`), which the TV's

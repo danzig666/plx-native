@@ -114,6 +114,7 @@ COMMUNITY_ONLY_METHODS: dict[str, str] = {
     "com.webos.service.audio/getSoundOutput": '#[cfg(not(feature = "hosted-entry"))]\npub mod sound_watch;',
     # this fork's self-updater (Settings > Software update)
     "org.webosbrew.hbchannel.service/install": '#[cfg(not(feature = "hosted-entry"))]\npub mod hbc_install;',
+    "com.webos.applicationManager/launchDefaultApp": '#[cfg(all(not(test), not(feature = "hosted-entry")))]\nfn launch_default_app() -> bool {',
 }
 
 LUNA_URI_RE = re.compile(r'"(?:luna|palm)://([^"]+)"')

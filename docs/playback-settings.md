@@ -83,13 +83,14 @@ setting. If it sounds slow or deep on a soundbar, see [the troubleshooting note]
 [Receiver audio passthrough](../README.md#receiver-passthrough-experimental) separately opts into
 DTS 5.1 core passthrough on webOS 5 and 6 (`liblxa`, for optical and legacy HDMI ARC; over eARC,
 webOS 6 marks PCM output as linear PCM), or high-bitrate eARC (DTS-HD MA / DTS:X and TrueHD /
-Atmos) on rooted webOS 6 sets with the external `earc_route` module. When HBR is active over eARC,
+Atmos) on rooted webOS 6 sets with the external `earc_route` module. Rooted webOS 26 sets with that
+module offer high-bitrate eARC for TrueHD / Atmos only; their DTS stays on the regular audio path. When HBR is active over eARC,
 plain DTS 5.1 stays on the regular audio path (native TV decode where restored, or server
-conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; optical output and ARC without
-`earc_route` still use DTS 5.1 core. Use Direct Play **Auto** and the **Standard** playback engine.
+conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; on webOS 6, optical output and ARC without
+`earc_route` still use DTS 5.1 core. webOS 26 never offers DTS 5.1 core, on any output. Use Direct Play **Auto** and the **Standard** playback engine.
 The TV and receiver must be configured for passthrough; the app cannot enable it for them. If the
 TV's sound output changes or is not suitable during playback, or if the eARC lease or seam cannot
-be opened, playback steps down to DTS 5.1 core on optical or stops and reopens on the regular
+be opened, playback steps down to DTS 5.1 core on optical (webOS 5 and 6) or stops and reopens on the regular
 audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagrams (including
 High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
 [playback routing decision trees](playback-routing.md).
@@ -100,6 +101,7 @@ High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) an
 webOS 10 and later sets whose EDID profile lists DTS and that carry no `dts_restore` patch, whatever **Playback engine**
 says: there the app's own feed is accepted and shown but not heard (measured on an OLED65C3, webOS 10.2.2, over eARC). When
 that player cannot take the play (a selected embedded subtitle, a speed other than 1×), the server converts the audio;
+turning that subtitle off, or picking the DTS track with no embedded subtitle on, returns to the TV's player.
 Force Direct Play never converts, so it keeps the silent track. **Standard** treats DTS like any other codec.
 
 ## Playback engine
@@ -150,12 +152,13 @@ Audio **Original** clears the preferred language while enabling automatic select
 mode offers manual selection, "when audio isn't in the subtitle language", and always; **No preference** clears only the
 subtitle language. The "when audio isn't in the subtitle language" mode shows subtitles when the audio that will play is not in the subtitle language (`route/plan.rs` compares the two).
 **Forced subtitles by audio** (Audio & subtitles → This profile) is off by default and applies only on this TV. It does not change your Plex account. The Plex subtitle rows still show their actual values and can be edited for other Plex apps.
-At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw, then the remembered choice for the show. If none applies, the local setting picks an embedded forced subtitle matching the audio that plays, or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. Switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle.
+At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw (a forced one is matched again while Forced only is the remembered choice or this setting decides), then the remembered choice for the show. If none applies, the local setting picks a forced subtitle matching the audio that plays (an embedded track or a text sidecar Plyn can draw; not SDH first, then embedded before a sidecar), or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. On a direct play, switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle; a server conversion selects the subtitle it was built for.
 
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches
-the forced track with it. It sits in the order below exactly where a remembered Off does, and it is
+the forced track with it. It sits in the order below where a remembered Off does, except
+that a forced subtitle file the server has selected is matched again by the audio, and it is
 not remembered again by an OK on the row that already holds it.
 Order: this playback's own pick, then (subtitles only) a subtitle file the
 server has already selected, then what the profile remembered for the show (episodes only), then
@@ -180,7 +183,8 @@ downloaded subtitle; a subtitle pick has no track left to find and writes nothin
 showing are not remembered. A remembered Off and a remembered Forced only beat the account's rule
 and the server's embedded selection, and unlike a remembered track neither falls through to them
 (Forced only with no forced track shows nothing). A subtitle file the server has selected for the
-item, and that the app can draw, still shows first, whichever of the three was remembered. A selected
+item, and that the app can draw, still shows first, whichever of the three was remembered, except
+that a forced one is matched again by the audio under a remembered Forced only. A selected
 subtitle the app cannot draw (a PGS or VobSub file, say) does not outrank them.
 Account defaults do not introduce subtitle burning when playback starts as a transcode. A remembered
 pick is burned only where the video is being re-encoded anyway (a fixed quality, a relay, adaptive

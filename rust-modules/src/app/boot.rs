@@ -1139,7 +1139,10 @@ pub(crate) unsafe fn construct(
         && !nobudget
         && (matches!(option_env!("PLX_CHANNEL"), Some("nightly"))
             || plx_base::devtrig::flag("home-one-poster"));
-    if home_one_poster {
+    let motion_defer_uploads = !controlled && !nobudget && super::adapters::poster::low_ram();
+    if motion_defer_uploads {
+        plx_base::eventlog::log("budget: defer texture uploads while layout moves (low-RAM tier)");
+    } else if home_one_poster {
         plx_base::eventlog::log("budget: one poster job while Home layout moves");
     }
     if !controlled { crate::dev::scenarios::arm_profile_hwcnt(); }
@@ -1357,7 +1360,7 @@ pub(crate) unsafe fn construct(
     #[cfg(feature = "devtools")]
     let buffer_flip_count = 0u8;
 
-    // All that is left of `HeldKey` on the loop's side (phase 10) — see `App::down_sym`.
+    // All that is left of the loop's old `HeldKey` (phase 10, not `appkit::held_key`'s) — see `App::down_sym`.
     let down_sym = 0u32;
     // Item 13: rate-limits a hardware auto-repeat forwarded into the Settings family, which is
     // owned by the dispatcher since phase 5b — so the gate is applied at the loop's hand-over,
@@ -1537,8 +1540,11 @@ pub(crate) unsafe fn construct(
     let extension = super::take_pending_extension();
     let mut app = App {
         home_one_poster,
+        motion_defer_uploads,
         platform,
         last_input,
+        idle_art: Default::default(),
+        idle_assets: Default::default(),
         loop_t,
         iters_ct,
         loop_shown,
@@ -1555,6 +1561,7 @@ pub(crate) unsafe fn construct(
         buffer_flip_count,
         down_sym,
         modal_repeat,
+        held_direction: HeldDirection::IDLE,
         diagnostics: crate::app::diagnostics::Diagnostics::default(),
         lab_toast: Default::default(),
         player,
@@ -1592,7 +1599,7 @@ pub(crate) unsafe fn construct(
         rec: super::recorder::Recplay::Off,
         boot_initial: initial,
         telemetry_guard: None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         drop_probe: Default::default(),
 
         glass,

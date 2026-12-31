@@ -39,6 +39,8 @@ use plx_data::stores::{StoreCmd, StoreId, StoreWork};
 use plx_machine::machine::{
     Canon, Chrome, Cx, Effects, EntryId, Host, InstanceId, LogicalState, MachineId, ScreenId,
 };
+use plx_appkit::held_key::HeldKey;
+use plx_ui::consts::RawKey;
 use plx_ui::screen::{Mounter, ReturnState, Screen};
 
 /// The one conversion from a catalog row to the plain facts `ui` draws a tile from. It lives here
@@ -541,6 +543,11 @@ pub enum SearchReq {
     /// hit from a server that ignored `includeCollections`), `tag` its tag id; both are checked
     /// against the retained selection before the route is built from it.
     Collection { sid: plx_plex::plex::ServerId, rk: String, tag: i64 },
+    /// OK on a catalog title (the Plex catalog row, `search::catalog`): its catalog page. `hex` is the
+    /// title's catalog id, checked against the retained selection before the page is pushed.
+    Catalog { hex: [u8; 12] },
+    /// A hold on a catalog title: its Watchlist menu (`ItemMenuKind::Catalog`), checked the same way.
+    CatalogMenu { hex: [u8; 12] },
     Tab(HomeTab),
     Account,
 }
@@ -563,11 +570,83 @@ pub enum HomeTab {
     Home,
     Movies,
     Shows,
+    /// Plex's Other Videos library type, after TV Shows (issue #599).
+    Videos,
     /// The Watchlist mark, before Search (docs/watchlist-plan.md §2.4 W45).
     Watchlist,
     Search,
     /// The server's Live TV channels (`screens::livetv`), after the library type pills.
     LiveTv,
+}
+
+impl HomeTab {
+    /// Every destination, for a test that walks the strip.
+    pub const ALL: [HomeTab; 7] = [
+        HomeTab::Home,
+        HomeTab::Movies,
+        HomeTab::Shows,
+        HomeTab::Videos,
+        HomeTab::Watchlist,
+        HomeTab::Search,
+        HomeTab::LiveTv,
+    ];
+
+    #[cfg(test)]
+    fn ordinal(self) -> usize {
+        match self {
+            HomeTab::Home => 0,
+            HomeTab::Movies => 1,
+            HomeTab::Shows => 2,
+            HomeTab::Videos => 3,
+            HomeTab::Watchlist => 4,
+            HomeTab::Search => 5,
+            HomeTab::LiveTv => 6,
+        }
+    }
+
+    /// The strip control key this destination answers to (`plx_ui::widgets::TAB_KEY_*`): the ONE
+    /// map between a destination and its key, for every page that presses the strip. The profile
+    /// chip and Watch Party room button are not destinations and have no tab.
+    pub fn strip_key(self) -> u32 {
+        use plx_ui::widgets as keys;
+        match self {
+            HomeTab::Home => keys::TAB_KEY_HOME,
+            HomeTab::Movies => keys::TAB_KEY_MOVIES,
+            HomeTab::Shows => keys::TAB_KEY_SHOWS,
+            HomeTab::Videos => keys::TAB_KEY_VIDEOS,
+            HomeTab::Watchlist => keys::TAB_KEY_WATCHLIST,
+            HomeTab::Search => keys::TAB_KEY_SEARCH,
+            HomeTab::LiveTv => keys::TAB_KEY_LIVETV,
+        }
+    }
+
+    /// The destination a strip key names, or `None` for the profile chip, Watch Party room button,
+    /// or any key that is not on the strip. The inverse of [`strip_key`](Self::strip_key).
+    pub fn from_strip_key(key: u32) -> Option<HomeTab> {
+        Self::ALL.into_iter().find(|tab| tab.strip_key() == key)
+    }
+
+    /// The library type this destination opens, for the type pills; `None` for Home, Live TV, the
+    /// Watchlist mark and Search.
+    pub fn section(self) -> Option<plx_data::stores::browse::SecKind> {
+        use plx_data::stores::browse::SecKind;
+        match self {
+            HomeTab::Movies => Some(SecKind::Movie),
+            HomeTab::Shows => Some(SecKind::Show),
+            HomeTab::Videos => Some(SecKind::Video),
+            HomeTab::Home | HomeTab::LiveTv | HomeTab::Watchlist | HomeTab::Search => None,
+        }
+    }
+
+    /// The type pill of a library type. The inverse of [`section`](Self::section).
+    pub fn of_kind(kind: plx_data::stores::browse::SecKind) -> HomeTab {
+        use plx_data::stores::browse::SecKind;
+        match kind {
+            SecKind::Movie => HomeTab::Movies,
+            SecKind::Show => HomeTab::Shows,
+            SecKind::Video => HomeTab::Videos,
+        }
+    }
 }
 
 /// Addressed bootstrap/diagnostic intentions. They use the same owned step and focus engine as
@@ -2387,6 +2466,180 @@ pub const PANEL_REPEAT_MS: u32 = 110;
 /// stay on [`RepeatGate::STEP_MS`] (160 ms) because a row of text is not a glance.
 pub const CARD_REPEAT_MS: u32 = PANEL_REPEAT_MS;
 
+/// **A direction key held on a card page**, which steps the page on the frame's clock.
+///
+/// The press is a step, as ever. While the key stays down [`tick`](Self::tick) answers one more
+/// every [`Screen::held_step_ms`](plx_ui::screen::Screen::held_step_ms). The
+/// remote's repeat of a key already held only proves it is still down, so neither the repeats'
+/// ~50 ms grid nor the ~500 ms delay a driver bounce restarts paces the page. The bounce window and
+/// the lost-keyup net are [`HeldKey`]'s, the schedule is [`RepeatGate::paced`]'s.
+///
+/// Pure: `now` is threaded in, and a tick answers at most one step however late it is.
+pub struct HeldDirection {
+    /// The key being held; `None` when none is.
+    key: Option<RawKey>,
+    /// The hold began with a repeat, not a press: the key is long down, so its next repeat runs it.
+    picked_up: bool,
+    hold: HeldKey,
+    pace: RepeatGate,
+}
+
+impl HeldDirection {
+    /// How long a direction is down before it repeats: longer than a deliberate tap, shorter than
+    /// the remote's own ~500 ms.
+    pub const DELAY_MS: u32 = 380;
+    pub const IDLE: HeldDirection =
+        HeldDirection { key: None, picked_up: false, hold: HeldKey::IDLE, pace: RepeatGate::IDLE };
+
+    /// A fresh press of `key`. `true` when it is the held key coming back from a bounce, which is no
+    /// press at all: the page must not see it.
+    pub fn press(&mut self, now: u32, key: RawKey) -> bool {
+        if self.key == Some(key) && self.hold.bounce(now, true) {
+            return true;
+        }
+        self.key = Some(key);
+        self.picked_up = false;
+        self.hold.begin(now, true);
+        self.pace.rearm(now);
+        false
+    }
+
+    /// A hardware repeat: `key` is down. `true` when that is all it says. `false` when no hold of
+    /// `key` was running (a menu had the keys, or a lost key-up ended it): it is the press of one.
+    /// One that comes within [`DELAY_MS`](Self::DELAY_MS) of a press changes nothing: the
+    /// run starts on time.
+    pub fn repeat(&mut self, now: u32, key: RawKey) -> bool {
+        if self.key != Some(key) {
+            self.press(now, key);
+            self.picked_up = true;
+            return false;
+        }
+        if self.picked_up || self.hold.engaged || self.delay_over(now) {
+            self.hold.repeat(now);
+        }
+        true
+    }
+
+    fn delay_over(&self, now: u32) -> bool {
+        now.wrapping_sub(self.hold.since) >= Self::DELAY_MS
+    }
+
+    /// `sym` went up. A run ends once the bounce window has passed, a tap at once.
+    pub fn release(&mut self, now: u32, sym: u32) {
+        if self.key.is_some_and(|key| key.sym == sym) && !self.hold.release(now) {
+            self.stop();
+        }
+    }
+
+    /// Nothing is held any more, as far as the page is concerned.
+    pub fn stop(&mut self) {
+        *self = Self::IDLE;
+    }
+
+    /// The frame's clock: the key to step the page by, when a step is due.
+    pub fn tick(&mut self, now: u32, step_ms: u32) -> Option<RawKey> {
+        let key = self.key?;
+        if !self.hold.engaged {
+            if !self.delay_over(now) {
+                return None;
+            }
+            self.hold.engage(now);
+        }
+        if self.hold.release_due(now) || self.hold.lost(now) {
+            self.stop();
+            return None;
+        }
+        (!self.hold.release_pending() && self.pace.paced(now, step_ms)).then_some(key)
+    }
+}
+
+#[cfg(test)]
+mod held_direction_tests {
+    use super::{HeldDirection, CARD_REPEAT_MS};
+    use plx_ui::consts::{raw_pair, Action, RawKey};
+
+    const RIGHT: RawKey = key(Action::Right);
+    const LEFT: RawKey = key(Action::Left);
+
+    const fn key(action: Action) -> RawKey {
+        let (sym, wcode) = raw_pair(action);
+        RawKey { sym, wcode }
+    }
+
+    /// The ticks of a 10 ms frame clock over `span` that owe a step.
+    fn steps(held: &mut HeldDirection, span: std::ops::Range<u32>) -> Vec<u32> {
+        span.step_by(10).filter(|now| held.tick(*now, CARD_REPEAT_MS).is_some()).collect()
+    }
+
+    #[test]
+    fn a_tap_never_repeats() {
+        let mut held = HeldDirection::IDLE;
+        assert!(!held.press(1_000, RIGHT));
+        held.release(1_000 + HeldDirection::DELAY_MS - 1, RIGHT.sym);
+        assert!(steps(&mut held, 1_000..3_000).is_empty());
+        assert!(!held.press(3_000, RIGHT));
+        held.release(3_000, RIGHT.sym);
+        assert!(!held.press(3_000, RIGHT), "two taps in one frame are two presses, not a bounce");
+    }
+
+    /// A desktop keyboard's repeat delay can be shorter than ours.
+    #[test]
+    fn an_early_hardware_repeat_does_not_start_the_run() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        let seen: Vec<u32> = (1_000..1_700).step_by(10)
+            .filter(|now| {
+                if *now >= 1_250 && now % 30 == 0 {
+                    assert!(held.repeat(*now, RIGHT));
+                }
+                held.tick(*now, CARD_REPEAT_MS).is_some()
+            })
+            .collect();
+        assert_eq!(seen, [1_380, 1_490, 1_600]);
+    }
+
+    #[test]
+    fn a_lost_key_up_ends_the_run() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        assert_eq!(steps(&mut held, 1_000..3_000), [1_380, 1_490, 1_600],
+            "no repeat ever came: the key was up before the remote's repeat delay ran out");
+        held.press(4_000, RIGHT);
+        for now in (4_500..=4_600).step_by(50) {
+            assert!(held.repeat(now, RIGHT));
+        }
+        assert!(steps(&mut held, 5_001..6_000).is_empty(), "400 ms without one is a key that is up");
+    }
+
+    #[test]
+    fn another_direction_takes_the_hold_over() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        assert!(!held.press(1_300, LEFT));
+        held.release(1_310, RIGHT.sym);
+        assert_eq!(held.tick(1_680, CARD_REPEAT_MS), Some(LEFT));
+    }
+
+    #[test]
+    fn a_key_held_through_a_closing_menu_is_picked_up_from_its_repeats() {
+        let mut held = HeldDirection::IDLE;
+        assert!(!held.repeat(1_000, RIGHT), "its first repeat is the press");
+        assert!(held.repeat(1_050, RIGHT));
+        assert_eq!(steps(&mut held, 1_050..1_330), [1_110, 1_220]);
+    }
+
+    /// SDL ticks wrap at 2^32 ms.
+    #[test]
+    fn a_hold_survives_the_tick_wrap() {
+        let mut held = HeldDirection::IDLE;
+        let at = u32::MAX - 400;
+        held.press(at, RIGHT);
+        let seen: Vec<u32> = (0..700).step_by(10)
+            .filter(|ms| held.tick(at.wrapping_add(*ms), CARD_REPEAT_MS).is_some()).collect();
+        assert_eq!(seen, [380, 490, 600]);
+    }
+}
+
 #[cfg(test)]
 mod repeat_gate_tests {
     use super::{RepeatGate, CARD_REPEAT_MS, PANEL_REPEAT_MS};
@@ -3010,12 +3263,14 @@ impl plx_ui::screen::ScreenArg for AppArg {
 /// **What a detail page that is about to mount should be RESTORED to** — the one payload the
 /// container's own `ReturnState` cannot supply, because the page has never been on this stack.
 ///
-/// Its two users are the `/tmp/plxnative-detail` boot trigger (a hard cut onto a page nobody
+/// A card also brings its backdrop path, even when absent from Home. Other users are the
+/// `/tmp/plxnative-detail` boot trigger (a hard cut onto a page nobody
 /// navigated from) and a show opened ON A PARTICULAR SEASON, which is the mount a page argument
 /// cannot express: an argument names a PAGE, and a season is a tab inside one. It was a
 /// `ui::trail::Node` until phase 12, i.e. a whole history entry used as a carrier for its `Spot`.
 #[derive(Clone)]
 pub struct DetailSeed {
+    pub art: String,
     pub sid: plx_plex::plex::ServerId,
     pub rk: String,
     pub spot: plx_data::metadata::Spot,
@@ -3046,6 +3301,9 @@ pub struct AppMounter {
     /// a seed like `player_hud_ms` and for the same reason: the canonical `PlayerOverlayArg` is the panel's
     /// KIND, so a rect of floats cannot ride on it. `None` mounts the menu at its own default.
     pub player_menu_anchor: Option<plx_ui::Rect>,
+    /// **The single HUD button the NEXT player menu morphs out of** (`PlayerScreen::menu_opener`),
+    /// consumed beside `player_menu_anchor` by the overlay mount.
+    pub player_menu_opener: Option<crate::player::overlay::PlayerMenuOpener>,
     /// **The folded rows the NEXT More menu lists** ([`plx_appkit::more_menu::folded_rows`], computed by the app at the
     /// press from the compiled package and the playing item's predicates): a seed beside the anchor, consumed by
     /// the same mount and for the same reason. Empty for classic, for a menu opened without a player HUD under it
@@ -3092,9 +3350,10 @@ where
             AppArg::WatchlistMenu(arg) => Box::new(crate::watchlist::menu::WatchlistMenuScreen::new(entry, *arg)),
             AppArg::PlayerOverlay(arg) => {
                 let offer_search = H::subtitle_search(cx).is_some();
-                Box::new(crate::player::overlay::PlayerOverlayScreen::new_captured(
+                Box::new(crate::player::overlay::PlayerOverlayScreen::new_captured_with_opener(
                     H::session(cx), H::metadata(cx), entry, arg.kind, offer_search,
-                    self.player_menu_anchor.take(), std::mem::take(&mut self.player_more_folds), H::screen_inputs(cx)))
+                    self.player_menu_anchor.take(), self.player_menu_opener.take(),
+                    std::mem::take(&mut self.player_more_folds), H::screen_inputs(cx)))
             }
             AppArg::AltSources(arg) => Box::new(
                 crate::alt_sources::AltSourcesScreen::new(entry, arg.clone(), H::metadata(cx)),
@@ -3139,7 +3398,10 @@ where
                 if let PageMemory::Detail(spot) = &ret.memory {
                     page.restore_memory(spot, H::metadata(cx));
                 } else if let Some(seed) = self.seed.take() {
-                    if seed.sid == *sid && seed.rk == *rk { page.restore(&seed.spot, H::metadata(cx)); }
+                    if seed.sid == *sid && seed.rk == *rk {
+                        page.opener_art = seed.art;
+                        page.restore(&seed.spot, H::metadata(cx));
+                    }
                 }
                 Box::new(page)
             }
@@ -4400,6 +4662,66 @@ mod a11y_coverage_tests {
             "ALPHABET.json's accessibility-id pattern must list exactly the namespaces the screens answer (plus nav): \
              add {missing:?}, drop {stale:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod home_tab_tests {
+    use super::HomeTab;
+    use plx_data::browse::TAB_KINDS;
+    use plx_ui::dispatch::STRIP_BASE;
+    use plx_ui::widgets::{TAB_KEYS, TAB_KEY_CHIP, TAB_KEY_ROOM};
+
+    /// **The destination <-> key map, golden.** Six pages used to carry their own copy of it; this
+    /// is the one, and its values are the keys the recordings carry.
+    #[test]
+    fn the_destination_key_map_is_the_one_every_page_used_to_copy() {
+        let golden = [
+            (HomeTab::Home, STRIP_BASE),
+            (HomeTab::Movies, STRIP_BASE + 1),
+            (HomeTab::Shows, STRIP_BASE + 2),
+            (HomeTab::Videos, STRIP_BASE + 8),
+            (HomeTab::Search, STRIP_BASE + 3),
+            (HomeTab::Watchlist, STRIP_BASE + 5),
+            (HomeTab::LiveTv, STRIP_BASE + 6),
+        ];
+        for (tab, key) in golden {
+            assert_eq!(tab.strip_key(), key, "{tab:?}");
+            assert_eq!(HomeTab::from_strip_key(key), Some(tab), "{tab:?}");
+        }
+        assert_eq!(HomeTab::from_strip_key(TAB_KEY_CHIP), None, "the chip is not a destination");
+        assert_eq!(HomeTab::from_strip_key(TAB_KEY_ROOM), None, "the room button is not a destination");
+        assert_eq!(HomeTab::from_strip_key(STRIP_BASE + 99), None);
+        assert_eq!(HomeTab::from_strip_key(0), None);
+    }
+
+    /// `ALL` lists every variant once, and every strip key except the chip and Watch Party room
+    /// button belongs to exactly one destination.
+    #[test]
+    fn every_destination_is_listed_and_every_strip_key_but_chip_and_room_has_one() {
+        for (at, tab) in HomeTab::ALL.into_iter().enumerate() {
+            assert_eq!(tab.ordinal(), at, "{tab:?} sits at its ordinal in ALL");
+        }
+        let owned: Vec<u32> = HomeTab::ALL.iter().map(|tab| tab.strip_key()).collect();
+        for key in TAB_KEYS {
+            let want = if *key == TAB_KEY_CHIP || *key == TAB_KEY_ROOM { 0 } else { 1 };
+            assert_eq!(owned.iter().filter(|k| *k == key).count(), want, "{key:#x}");
+        }
+    }
+
+    /// A library type has a pill, and the pill names its type back.
+    #[test]
+    fn every_library_type_has_a_pill_that_names_it_back() {
+        for kind in TAB_KINDS {
+            let tab = HomeTab::of_kind(kind);
+            assert!(HomeTab::ALL.contains(&tab), "{kind:?}");
+            assert_eq!(tab.section(), Some(kind), "{kind:?}");
+        }
+        for tab in HomeTab::ALL {
+            if let Some(kind) = tab.section() {
+                assert_eq!(HomeTab::of_kind(kind), tab);
+            }
+        }
     }
 }
 

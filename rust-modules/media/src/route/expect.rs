@@ -35,6 +35,7 @@ pub fn expect_ask(tracks: &PreplayTracks) -> Option<ExpectAsk> {
         height: 0,
         bitrate: 0,
         video_kbps: 0,
+        video_bit_depth: None,
         dovi: Default::default(),
         markers: Vec::new(),
         chapters: Vec::new(),

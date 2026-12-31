@@ -105,6 +105,8 @@ impl DtsPlayback {
 /// `Auto`, which trusts the firmware capability probe (`tv.config.supportDolbyHDRContents`).
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DolbyVisionMode {
+    #[serde(rename = "p81")]
+    ConvertP7,
     #[default]
     #[serde(rename = "auto")]
     Auto,
@@ -115,7 +117,7 @@ pub enum DolbyVisionMode {
 impl DolbyVisionMode {
     pub const DEFAULT: Self = Self::Auto;
     /// Every option, the order the picker lists them in.
-    pub const LADDER: [DolbyVisionMode; 2] = [DolbyVisionMode::Auto, DolbyVisionMode::Off];
+    pub const LADDER: [DolbyVisionMode; 3] = [Self::Auto, Self::Off, Self::ConvertP7];
 
     pub fn from_index(i: u8) -> DolbyVisionMode {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
@@ -136,7 +138,7 @@ impl DolbyVisionMode {
     /// lines still show what the television said.
     pub fn gate(self, probed: plx_os::devcaps::dv::DvCapability) -> plx_os::devcaps::dv::DvCapability {
         match self {
-            DolbyVisionMode::Auto => probed,
+            DolbyVisionMode::Auto | DolbyVisionMode::ConvertP7 => probed,
             DolbyVisionMode::Off => plx_os::devcaps::dv::DvCapability::Unsupported,
         }
     }
@@ -251,6 +253,7 @@ mod tests {
         use plx_os::devcaps::dv::DvCapability::{Supported, Unknown, Unsupported};
         for probed in [Supported, Unknown, Unsupported] {
             assert_eq!(DolbyVisionMode::Auto.gate(probed), probed);
+            assert_eq!(DolbyVisionMode::ConvertP7.gate(probed), probed);
             assert_eq!(DolbyVisionMode::Off.gate(probed), Unsupported);
         }
     }

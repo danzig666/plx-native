@@ -18,6 +18,8 @@ use super::SourceSelection;
 /// Whether two language tags name one language (ISO 639-1, 639-2/B and 639-2/T spellings fold together): the
 /// shared test, re-exported for a URI driver that checks a native track's language against [`OriginalRequest::audio_language`].
 pub use plx_data::metadata::lang_matches;
+/// The server origin type carried by [`OriginalRequest::server_origin`], re-exported for URI qualifiers.
+pub use plx_plex::plex::Origin;
 
 /// The exact selected subtitle's source format and placement. A native track index alone does
 /// not establish that this firmware renders its codec.
@@ -294,14 +296,14 @@ impl UriDecline {
 
 /// PURE: whether the TV's own pipeline carries a file's Dolby Vision to the picture when it demuxes
 /// the file itself, as on a URI Load: a Matroska file only where the set's demuxer reads it
-/// (`Caps::dv_matroska`), and a Profile 7 Feed converts only in Matroska where that demuxer may be a
-/// patched one (`Caps::player_may_carry_dv_p7`), which [`OriginalRequest::dolby_vision_expected`] then
+/// (`Caps::dv_matroska`), and a Profile 7 Feed converts, whatever its container, only where the demuxers may
+/// be patched ones (`Caps::player_may_carry_dv_p7`), which [`OriginalRequest::dolby_vision_expected`] then
 /// holds to the service's own report. `docs/uri-mode.md`, "Dolby Vision on the load",
 /// has the image reads.
 pub(crate) fn pipeline_carries_dolby_vision(dovi: plx_data::metadata::Dovi, matroska: bool,
-    matroska_dolby_vision: bool, matroska_profile_7: bool) -> bool {
+    matroska_dolby_vision: bool, profile_7: bool) -> bool {
     if dovi.converts_to_p81() {
-        matroska && matroska_profile_7
+        profile_7
     } else {
         !matroska || matroska_dolby_vision
     }
@@ -347,6 +349,26 @@ pub(crate) fn caps_without_dts(caps: &plx_os::devcaps::Caps) -> std::sync::Arc<p
     std::sync::Arc::new(caps.without(&plx_os::devcaps::Facet::Audio { codec: "dts".into(), channels: 2 }))
 }
 
+/// Whether a VP9 original's `video_bit_depth` clears the device's `vp9_bit_depth` ceiling.
+///
+/// When `video_codec` is `"vp9"` (case-insensitive) and `vp9_bit_depth > 0`:
+/// - a known bit depth (`Some(bd)`) must not exceed `vp9_bit_depth`;
+/// - an unknown bit depth (`None` or `Some(0)`) is declined whenever `vp9_bit_depth == 8`,
+///   so an unmeasured 10-bit VP9 stream cannot reach an 8-bit-only URI decoder.
+pub fn vp9_bit_depth_allowed(
+    video_codec: &str,
+    video_bit_depth: Option<u8>,
+    vp9_bit_depth: u32,
+) -> bool {
+    if !video_codec.eq_ignore_ascii_case("vp9") || vp9_bit_depth == 0 {
+        return true;
+    }
+    match video_bit_depth.filter(|&bd| bd > 0) {
+        Some(bd) => u32::from(bd) <= vp9_bit_depth,
+        None => vp9_bit_depth != 8,
+    }
+}
+
 /// URI source facts gathered from the selected PMS Part before Feed picks a sibling or encoder.
 /// The Part URL and stream identifiers are intentionally absent from Debug/log output.
 pub struct OriginalRequest {
@@ -361,13 +383,15 @@ pub struct OriginalRequest {
     pub source_url: String,
     pub duration_ms: Option<u64>,
     pub video_codec: String,
+    /// Selected video stream's `bitDepth` (`Some(bd)` when `bd > 0`, `None` when unknown).
+    pub video_bit_depth: Option<u8>,
     /// Exact selected-source layering; a positive DV verdict must certify this record.
     pub dolby_vision: plx_data::metadata::Dovi,
     pub dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode,
     /// Standard's frozen decision declares this original as Dolby Vision and the TV's own pipeline
     /// would show only its base layer ([`pipeline_carries_dolby_vision`]).
     pub dolby_vision_base_layer_only: bool,
-    /// Standard plays this file as Dolby Vision and the TV's own player only may (a Profile 7 MKV on a set
+    /// Standard plays this file as Dolby Vision and the TV's own player only may (a Profile 7 on a set
     /// with a patched demuxer): the driver keeps the play only if the service reports Dolby Vision, and
     /// otherwise fails it over to Standard before the first picture.
     pub dolby_vision_expected: bool,
@@ -685,6 +709,9 @@ impl ResolvePort {
 
     /// See [`OriginalQualifier::carries_source_track_change`].
     pub fn carries_source_track_change(&self) -> bool { self.qualifier.carries_source_track_change() }
+
+    /// See [`OriginalQualifier::carries_client_subtitle`].
+    pub fn carries_client_subtitle(&self) -> bool { self.qualifier.carries_client_subtitle() }
 
     /// Whether even attempting a PMS candidate could produce a URI offer. This is only a
     /// preflight cost gate; it never qualifies a source or promises release.
@@ -1347,7 +1374,7 @@ mod tests {
                 subtitle_sid: 0, audio_contract: plx_plex::plex::AudioEnhancements::NONE },
             server_origin: plx_plex::plex::Origin::http("192.0.2.5", 32499),
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
-            video_codec: "h264".to_owned(), dolby_vision: plx_data::metadata::Dovi::NONE,
+            video_codec: "h264".to_owned(), video_bit_depth: None, dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, dolby_vision_expected: false, pipeline_drops_dts: false, uri_opt_in,
             standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
@@ -1527,7 +1554,7 @@ mod tests {
                 subtitle_sid: 0, audio_contract: plx_plex::plex::AudioEnhancements::NONE },
             server_origin: plx_plex::plex::Origin::http("192.0.2.5", 32499),
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
-            video_codec: "hevc".to_owned(), dolby_vision: dovi,
+            video_codec: "hevc".to_owned(), video_bit_depth: None, dolby_vision: dovi,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, dolby_vision_expected: false, pipeline_drops_dts: false, uri_opt_in: false,
             standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
@@ -1825,7 +1852,7 @@ mod tests {
     }
 
     /// The TV's own pipeline carries Dolby Vision in MP4, and in Matroska only where the set's demuxer
-    /// reads it; a Profile 7 Feed converts qualifies only in Matroska where the demuxer may be patched.
+    /// reads it; a Profile 7 Feed converts qualifies in either, only where the demuxers may be patched.
     #[test]
     fn the_pipeline_carries_dolby_vision_in_mp4_and_in_matroska_only_where_its_demuxer_reads_it() {
         use plx_data::metadata::Dovi;
@@ -1839,7 +1866,7 @@ mod tests {
             assert!(!pipeline_carries_dolby_vision(p7, matroska, reads, false),
                 "Profile 7, mkv={matroska} reads={reads}");
         }
-        assert!(!pipeline_carries_dolby_vision(p7, false, true, true), "Profile 7 MP4");
+        assert!(pipeline_carries_dolby_vision(p7, false, true, true), "Profile 7 MP4, demuxer maybe patched");
         assert!(pipeline_carries_dolby_vision(p7, true, true, true), "Profile 7 MKV, demuxer maybe patched");
     }
 
@@ -1995,5 +2022,23 @@ mod tests {
             answer(&wrong_placement.qualify(&off, sidecar_request(Some(srt)))),
             ("unknown", Some(UriDecline::SubtitleNotCarried)),
         );
+    }
+
+    #[test]
+    fn vp9_bit_depth_allowed_enforces_eight_bit_ceiling_and_unknown_depth() {
+        assert!(vp9_bit_depth_allowed("vp9", Some(8), 8));
+        assert!(vp9_bit_depth_allowed("VP9", Some(8), 8));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(10), 8));
+        assert!(!vp9_bit_depth_allowed("vp9", None, 8));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(0), 8));
+
+        assert!(vp9_bit_depth_allowed("vp9", Some(8), 10));
+        assert!(vp9_bit_depth_allowed("vp9", Some(10), 10));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(12), 10));
+        assert!(vp9_bit_depth_allowed("vp9", None, 10));
+
+        assert!(vp9_bit_depth_allowed("vp9", Some(10), 0));
+        assert!(vp9_bit_depth_allowed("hevc", Some(10), 8));
+        assert!(vp9_bit_depth_allowed("h264", None, 8));
     }
 }

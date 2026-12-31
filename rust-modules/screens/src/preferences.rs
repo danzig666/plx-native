@@ -723,6 +723,7 @@ fn field_options_with_offer(
         PickerKind::ReceiverAudio => receiver_audio_options(receiver_offer).iter().copied()
             .map(|m| (receiver_audio_label(m).into(), Value::ReceiverAudio(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()
+            .filter(|m| *m != DolbyVisionMode::ConvertP7 || option_env!("PLX_FEL") == Some("1"))
             .map(|m| (dolby_vision_label(m).into(), Value::DolbyVision(m))).collect(),
         PickerKind::DetailAutoplay => [DetailAutoplay::Trailers, DetailAutoplay::ThemeMusic, DetailAutoplay::Off]
             .into_iter().map(|m| (detail_autoplay_label(m).into(), Value::DetailAutoplay(m))).collect(),
@@ -877,12 +878,14 @@ fn effective_receiver_audio(
 ) -> ReceiverAudio {
     match (stored, offer) {
         (ReceiverAudio::Hbr, plx_os::tv::sound::ReceiverOffer::DtsCore) => ReceiverAudio::DtsCore,
+        (ReceiverAudio::DtsCore, plx_os::tv::sound::ReceiverOffer::TrueHdHbr) => ReceiverAudio::Off,
         _ => stored,
     }
 }
 fn receiver_audio_options(offer: plx_os::tv::sound::ReceiverOffer) -> &'static [ReceiverAudio] {
     match offer {
         plx_os::tv::sound::ReceiverOffer::DtsCore => &[ReceiverAudio::Off, ReceiverAudio::DtsCore],
+        plx_os::tv::sound::ReceiverOffer::TrueHdHbr => &[ReceiverAudio::Off, ReceiverAudio::Hbr],
         plx_os::tv::sound::ReceiverOffer::None
         | plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr => &ReceiverAudio::LADDER,
     }
@@ -908,6 +911,7 @@ fn remote_control_label(mode: RemoteControl) -> &'static str {
 }
 fn dolby_vision_label(mode: DolbyVisionMode) -> &'static str {
     match mode {
+        DolbyVisionMode::ConvertP7 => plx_os::i18n::msg::settings_playback_dolby_vision_fel_off(),
         DolbyVisionMode::Auto => plx_os::i18n::msg::settings_playback_auto(),
         DolbyVisionMode::Off => plx_os::i18n::msg::settings_playback_dolby_vision_off(),
     }

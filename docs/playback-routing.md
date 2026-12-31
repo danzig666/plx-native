@@ -13,10 +13,10 @@ flowchart TD
     Speed -->|"Yes (1x)"| Mode{"Direct Play setting"}
 
     Mode -->|"Disabled"| PmsConv["Plex remuxes / converts audio to AC-3 (up to 5.1)"]
-    Mode -->|"Auto or Force"| CheckPT{"Receiver passthrough enabled? (Auto + Standard + liblxa)"}
+    Mode -->|"Auto or Force"| CheckPT{"Receiver passthrough enabled? (Auto + Standard + liblxa, or lgaudiosink on webOS 26)"}
 
     CheckPT -->|"High-bitrate eARC + TrueHD / DTS-HD MA"| HbrGate{"eARC output + /dev/earc_route in jail + valid params?"}
-    HbrGate -->|"Yes"| HbrOut["HBR eARC bitstream (8ch 192 kHz via KADP carrier)"]
+    HbrGate -->|"Yes"| HbrOut["HBR eARC bitstream (8ch 192 kHz via KADP or libaabase carrier)"]
     HbrGate -->|"No (optical or ARC without earc_route + 48 kHz DTS)"| DtsCore
     HbrGate -->|"No (other)"| RegularPath
 
@@ -43,7 +43,9 @@ flowchart TD
 
 ## 2. High-bitrate eARC pre-flight
 
-Mirrors `rust-modules/os/src/tv/sound.rs` (`probe_earc_route_logged`, `hbr_lease`) and `rust-modules/play-feed/src/native_load.rs`.
+Mirrors `rust-modules/os/src/tv/sound.rs` (`probe_earc_route_logged`, `hbr_lease`) and `rust-modules/feed-starfish/src/native_load.rs`.
+
+On webOS 26 (`lgaudiosink`) only TrueHD enters this tree (`ReceiverOffer::TrueHdHbr`); every DTS track takes the standard audio path. The seam there is libaabase's `module_appsrc_push_data` / `module_appsrc_push_event` (`src/lgao_feed.c`), and the lease value is 1.
 
 ```mermaid
 flowchart TD
@@ -56,7 +58,7 @@ flowchart TD
     C3 -->|"No (HBR unavailable: os error 2)"| FixJail["Add app ID to earc-route-hbr/apps and run refresh"]
     C3 -->|"Yes"| C4{"Sysfs module params: es_ch=8, es_rate=192000, es_out=1?"}
     C4 -->|"Wrong values (HBR refused)"| FixParams["Reload earc_route with es_ch=8 es_rate=192000 es_out=1"]
-    C4 -->|"Valid (or sysfs unreadable from jail)"| C5{"KADP_AUDIO_FeedRenderer seam + lease write(2)?"}
+    C4 -->|"Valid (or sysfs unreadable from jail)"| C5{"Audio seam + lease write (liblxa: KADP_AUDIO_FeedRenderer, 2; lgaudiosink: libaabase, 1)?"}
     C5 -->|"Failed"| Std2
     C5 -->|"Armed"| Lock["AVR locks TrueHD Atmos / DTS-HD MA / DTS:X over eARC"]
 ```
@@ -83,7 +85,7 @@ flowchart TD
     Dv8Check -->|"No"| HdrBase["Direct Play HDR10 / SDR / HLG base layer (no DV declaration)"]
 
     VideoCodec -->|"Dolby Vision P7 (Blu-ray MEL/FEL)"| Dv7Check{"DV-capable TV (webOS 4+) and DV = Auto?"}
-    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV. Experimental on a dts_restore_plus set: MKV offered to the TV's player — see Section 4"]
+    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV. Experimental on a dts_restore_plus set (webOS 10.3+): offered to the TV's player — see Section 4"]
     Dv7Check -->|"No"| HdrBase
 
     VideoCodec -->|"HEVC / H.264 / HDR10 / HLG / supported AV1 or VP9 (10-bit VP9 webOS 4 only)"| Engine{"Engine = Experimental?"}
@@ -121,7 +123,7 @@ flowchart TD
     SubGate -->|"No (None, Subtitles: Off, or an external text file, drawn by Plyn)"| StdVerdict{"StandardDirectPlay (TV video, TV native audio, DV, container)?"}
 
     StdVerdict -->|"No (incl. app-decoded lossy DTS or wider-than-TV DTS-HD in Auto)"| StdLog
-    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or P7 other than an MKV on a set with a TRUEHD row), or EDID-blocked DTS?"}
+    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or P7 before webOS 10.3 or without a TRUEHD row), or EDID-blocked DTS?"}
     DvDts -->|"Yes"| StdLog
     DvDts -->|"No"| UriLoad["LG URI pipeline Load (subtitle.show=false when Off)"]
 

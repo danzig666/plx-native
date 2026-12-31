@@ -270,6 +270,22 @@ fn a_server_selected_sidecar_beats_memory() {
     }
 }
 
+/// The one selected sidecar that does not stand: a FORCED one while Forced only is in force, since the
+/// mode's own pick may have selected it for another audio. The mode then matches by the audio again.
+#[test]
+fn forced_only_matches_again_over_its_own_selected_sidecar() {
+    let sidecar = forced(Stream { selected: true, ..sidecar(9, "eng", "") });
+    let item = episode(vec![forced(text_sub(1, "jpn", "")), sidecar]);
+    let memo = SubtitleMemo::ForcedOnly { lang: "eng".into() };
+    let automatic = SubtitleLangPrefs { automatic_forced: true, ..Default::default() };
+    let by_rule = |audio: &str, memo| pick_subtitle(&item, &NO_SHOW_RULES(), automatic, audio, None, memo);
+    for (audio, pick) in [("eng", Some((9, -1))), ("jpn", Some((1, 0))), ("fra", None)] {
+        assert_eq!(ladder(&item, audio, Some(&memo)), SubDecision { pick, source: SubPickSource::Memory, miss: None }, "{audio}");
+        assert_eq!(by_rule(audio, None), SubDecision { pick, source: SubPickSource::AutomaticForced, miss: None }, "{audio}");
+    }
+    assert_eq!(by_rule("jpn", Some(&track_memo("jpn"))).source, SubPickSource::Server, "a remembered track is not Forced only");
+}
+
 /// Rung 1: this playback's own pick (a known retry) is the viewer's latest word.
 #[test]
 fn this_playbacks_own_pick_beats_memory() {
@@ -689,7 +705,7 @@ fn both_halves_of_a_pick_follow_one_gate() {
         env.fresh_play = fresh;
         env.set_preview(preview);
         env.selection_before_retry = retry_selection.then(|| SelectionBeforeRetry {
-            retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, sub_mode: SubMode::Track, memory: Vec::new(),
+            retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, subtitle_override_put: None, sub_mode: SubMode::Track, memory: Vec::new(),
         });
         env
     };
