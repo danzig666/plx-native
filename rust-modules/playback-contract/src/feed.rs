@@ -877,7 +877,7 @@ pub trait FeedSeek {
     /// Whether the native seek reopen watchdog fired.
     fn stuck_seek_due(&mut self, now: u32, feed_allowed: bool, route_flight: bool, budget_ms: u32)
         -> bool;
-    /// Re-arm only the native demux target after the common player committed any newer seek.
+    /// Give a late seek another budget, re-sending the native demux target only when that can help, after the common player committed any newer seek.
     fn retry_stuck_seek(&mut self, now: u32, target_ns: i64, can_retry: bool) -> StuckSeekAction;
     /// Eligibility for applying a pending direct-play or transcode seek on this feed. An in-place
     /// seek that has not landed does not stand in the way: the newer one replaces it.

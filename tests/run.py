@@ -1355,9 +1355,9 @@ RE_POS = re.compile(r"loop=\d+ .*?\bpos=(\d+)s")
 # Paused again. `ns` is the published playhead at that boundary. tests/player_pointer.py pairs the
 # same line with stationary `pos=` samples for the pointer scrub.
 RE_PAUSED_FRAME = re.compile(r"seek: paused frame restored ns=(\d+)")
-# requests a single applied seek MERGED (pump.rs take_coalesced). Present on BOTH paths that
-# apply a coalesced target — the normal `seek(in-place)` and the stuck-watchdog `retry reopen` —
-# which is exactly why op_seek_rapid keys on it instead of on either line. See that docstring.
+# requests a single applied seek MERGED (pump.rs take_coalesced). Present on BOTH paths that apply a
+# pending target, the normal `seek(in-place)` and the stuck-watchdog `another try`, so
+# op_seek_rapid finds every applied seek by it.
 RE_COALESCED = re.compile(r"\bcoalesced=(\d+)")
 # The cue's LENGTH, not its text. The app used to log 34 characters of the actual dialogue, which
 # is LG "Content Viewing Information" in a file that gets photographed into issue threads; it logs
@@ -4579,8 +4579,10 @@ def op_seek_rapid(lines, final_s):
     and that the audio lane resumed (the historical rapid-back-tap bug was 10+ s of post-burst
     silence).
 
-    Do not count seeks: requests that arrive within one pump frame are one seek (`coalesced=<n>`
-    says how many it merged), so the number depends on when the taps fall.
+    The burst has to outrun a seek or it tested nothing: a tap either REPLACES a seek that has not
+    re-anchored (no `rebase:` line between two applied seeks) or is merged into one the pump had not
+    applied yet (`coalesced=<n>`). Do not count seeks instead: how many there are depends on when the
+    taps fall.
     """
     taps = [ln for ln in lines if "autoseek: step" in ln]
     if not taps:
@@ -4590,7 +4592,15 @@ def op_seek_rapid(lines, final_s):
     idxs = [i for i, ln in enumerate(lines) if "coalesced=" in ln]
     if not idxs:
         return False, f"{len(taps)} taps fired but the pump applied no seek (no `coalesced=` line)"
-    merged = sum(int(m.group(1)) for ln in lines for m in [RE_COALESCED.search(ln)] if m)
+    # A watchdog line is not evidence: it is logged for a seek that is merely slow, too.
+    merged = sum(int(m.group(1)) for ln in lines if "seek(in-place)" in ln for m in [RE_COALESCED.search(ln)] if m)
+    replaced = sum(1 for a, b in zip(idxs, idxs[1:])
+                   if "seek(in-place)" in lines[b] and not find(lines[a:b], "rebase: first post-seek keyframe"))
+    if merged + replaced < 1:
+        return False, (
+            f"{len(taps)} taps produced {len(idxs)} seeks and every one landed before the next: the burst "
+            f"outran nothing. Tighten `gap=` in the case's seek script."
+        )
     if find(lines, "reload_at: fresh Load"):
         return False, "burst escalated to a reload (`reload_at: fresh Load` — stuck-watchdog gave up on in-place)"
     seg = sum(1 for ln in lines if "in-place seek:" in ln and "sendSegment=1" in ln)
@@ -4609,7 +4619,7 @@ def op_seek_rapid(lines, final_s):
     if not any("feed a#" in ln for ln in tail):
         return False, "no `feed a#` after the last seek — audio lane never resumed (silent playback)"
     return True, (
-        f"{len(taps)} taps → {len(idxs)} pump seeks, {merged} request(s) coalesced away "
+        f"{len(taps)} taps → {len(idxs)} pump seeks, {merged} request(s) merged, {replaced} unlanded seek(s) replaced "
         f"(sendSegment ok on {seg}); post-burst position {lo}s..{hi}s; audio alive"
     )
 

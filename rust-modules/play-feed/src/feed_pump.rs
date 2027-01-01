@@ -213,7 +213,9 @@ pub fn stuck_seek_due(feed: &mut FeedResources, now: u32, feed_allowed: bool,
         && !eng.dv_start.landing_held() // the Dolby Vision guard holds this landing and reloads it itself
 }
 
-/// Retry an unanchored reopen. When the segment was already primed, a new Load owns recovery.
+/// Give an unanchored in-place seek another budget. The demux thread is sent off again only when that can
+/// help: to a newer target, or after it queued keyframes from elsewhere (`rebase_drops`, a failed
+/// `av_seek_frame`). A move that is merely slow is waited for; repeating it would start it over. When the segment was already primed, a new Load owns recovery.
 pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
     can_retry: bool) -> StuckSeekAction {
     let eng = feed.engine().expect("stuck seek belongs to live feed");
@@ -228,9 +230,12 @@ pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
             landing.epoch = FEED_SHARED.seek_epoch.load(Relaxed);
         }
         eng.seek_retries += 1;
-        drain_aq(eng); // read for the target this retry may be moving away from
-        FEED_SHARED.seek_to_ns.store(target_ns, Release);
-        FEED_SHARED.seek_target_ns.store(target_ns, Relaxed);
+        if target_ns != FEED_SHARED.seek_target_ns.load(Relaxed) || eng.rebase_drops > 0 {
+            drain_aq(eng); // read for the position this retry leaves
+            eng.rebase_drops = 0;
+            FEED_SHARED.seek_to_ns.store(target_ns, Release);
+            FEED_SHARED.seek_target_ns.store(target_ns, Relaxed);
+        }
         eng.seek_armed_at = now;
         StuckSeekAction::Retried(eng.seek_retries)
     } else {

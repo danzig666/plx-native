@@ -443,7 +443,7 @@ a Mac. Four things were not, and saying which is which is the point of this sect
   executed. In particular: whether PMS enumerates a nine-stream file in **container index
   order** is what the `audio row 6 = English TrueHD` and `subtitle row 3 = English` contracts
   rest on. Everything client-side checks out; the server half is untested.
-* **Whether the rapid-seek cases actually coalesce** at the bitrate these files carry
+* **Whether the rapid-seek cases actually outrun a seek** at the bitrate these files carry
   depends on the LAN round trip and the television. The `min_mbit` floor puts the H.264 seek
   shape at roughly the measured bitrate of real Creative-Commons footage, which is the best
   a host-side check can do.

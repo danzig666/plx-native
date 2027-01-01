@@ -1,5 +1,5 @@
 //! One-producer / one-consumer access-unit FIFO with byte-cap backpressure (was
-//! src/aq.c). The player consumer allocates an `AuQueue` and passes `&q`; `aq_pop`
+//! src/aq.c); the producer may also empty it (`aq_drain`, after a seek). The player consumer allocates an `AuQueue` and passes `&q`; `aq_pop`
 //! hands back a malloc'd `AuNode` the caller reads and frees. AuNode uses a flexible
 //! array member (`data[]`); AuQueue embeds pthread objects — both repr(C) so the
 //! layouts match glibc.

@@ -880,7 +880,7 @@ Operation cases (each also re-checks not-stuck / no-error afterward):
 | Case | item | Asserts |
 |------|------|---------|
 | `seek_inplace_h264` | `movie_h264_ac3_1080p` | in-place seek to 140s (`seek(in-place)` + `sendSegment=1`, **no** `reload_at`), timeline reaches ~140s |
-| `seek_rapid_h264` | `movie_h264_ac3_1080p` | rapid tap-burst seek (6 requests @300ms, fwd+back — exercises coalescing): ≥2 in-place seeks, **no** `reload_at`, post-burst timeline reaches ~130s **and keeps climbing**, audio lane resumes (`feed a#` after the last seek) |
+| `seek_rapid_h264` | `movie_h264_ac3_1080p` | rapid tap-burst seek (6 requests @50ms, fwd+back — newer targets replace unlanded seeks): at least one seek outrun, **no** `reload_at`, post-burst timeline reaches ~130s **and keeps climbing**, audio lane resumes (`feed a#` after the last seek) |
 | `seek_rapid_hevc_4k` | `episode_hevc_4k_hdr10_eac3` | rapid 10s-**back**-tap burst on 4K HEVC HDR10 (the historical stale-audio-silence shape): same assertions, final ~160s |
 | `seek_transcode` | `movie_av1_no_dp_audio` | transcode seek (`seek(transcode)` **or** `reload_at: fresh Load at 140s`), timeline reaches ~140s |
 | `resume_directplay` | `movie_h264_ac3_1080p` | viewOffset 600s honored — first `timeline` near 600s, not 0 |
