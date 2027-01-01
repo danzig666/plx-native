@@ -18,7 +18,7 @@ use plx_playback_contract::packet_sink::{
     ReleaseTail, ReleaseTicket, RouteVideo, SeekAnswer, SeekStyle, SessionOpen, SinkEpoch,
     StreamKind, Submit, Timestamp, Verb,
 };
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_int;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -249,15 +249,7 @@ pub fn drain_aq(eng: &mut Engine) {
 
 fn drain_one(q: Option<&mut Box<AuQueue>>) {
     if let Some(q) = q {
-        let qp = &mut **q as *mut AuQueue;
-        let mut eof: c_int = 0;
-        loop {
-            let n = aq::aq_pop(qp, &mut eof);
-            if n.is_null() {
-                break;
-            }
-            unsafe { libc::free(n as *mut c_void) };
-        }
+        aq::aq_drain(&mut **q);
     }
 }
 

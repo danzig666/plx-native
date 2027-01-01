@@ -137,7 +137,7 @@ impl FeedSeek for SharedFeedSet {
         apply_inplace_seek_post(target_ns: i64, now: u32);
     }
     forward_ref! {
-        pending_seek_ready(seek_reloads: bool) -> bool;
+        pending_seek_ready() -> bool;
     }
 }
 

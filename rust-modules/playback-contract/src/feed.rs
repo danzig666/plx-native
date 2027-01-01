@@ -879,8 +879,9 @@ pub trait FeedSeek {
         -> bool;
     /// Re-arm only the native demux target after the common player committed any newer seek.
     fn retry_stuck_seek(&mut self, now: u32, target_ns: i64, can_retry: bool) -> StuckSeekAction;
-    /// Eligibility for applying a pending direct-play or transcode seek on this feed.
-    fn pending_seek_ready(&self, seek_reloads: bool) -> bool;
+    /// Eligibility for applying a pending direct-play or transcode seek on this feed. An in-place
+    /// seek that has not landed does not stand in the way: the newer one replaces it.
+    fn pending_seek_ready(&self) -> bool;
     /// One native Pause transition before an in-place seek. An action, not a query: it moves the
     /// transport's clock hold and issues the sink's Pause.
     fn prepare_seek_pause(&mut self, mt: &MainThread) -> SeekPause;

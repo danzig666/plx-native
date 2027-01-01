@@ -139,16 +139,10 @@ impl FeedResources {
             .is_some_and(feed_state::Engine::uses_stream_queues)
     }
 
-    pub fn pending_seek_ready(&self, seek_reloads: bool) -> bool {
-        let requeued_reload = self
-            .shared
-            .seek_requeue_epoch
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0;
+    pub fn pending_seek_ready(&self) -> bool {
         self.engine.as_ref().is_some_and(|eng| {
             matches!(&eng.source, feed_state::Source::Stream)
                 && eng.stage >= crate::shared::SinkPhase::Priming
-                && !(eng.flushed && eng.rebase_pending && !seek_reloads && !requeued_reload)
         })
     }
 

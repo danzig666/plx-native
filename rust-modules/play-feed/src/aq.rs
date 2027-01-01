@@ -473,6 +473,18 @@ pub fn aq_pop(q: *mut AuQueue, eof_out: *mut c_int) -> *mut AuNode {
     }
 }
 
+/// Free every queued access unit and wake a producer parked on a full lane. Either thread may call it.
+pub fn aq_drain(q: *mut AuQueue) {
+    let mut eof: c_int = 0;
+    loop {
+        let n = aq_pop(q, &mut eof);
+        if n.is_null() {
+            break;
+        }
+        unsafe { libc::free(n as *mut c_void) };
+    }
+}
+
 pub fn aq_set_eof(q: *mut AuQueue) {
     if q.is_null() {
         return;

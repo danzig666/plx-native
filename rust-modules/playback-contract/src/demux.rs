@@ -114,7 +114,10 @@ pub trait DemuxClock {
     fn begin_pause_lane(&mut self, lane: PauseLane);
     fn pause_event(&mut self, lane: PauseLane) -> PauseEvent;
     fn seeking(&self) -> bool;
+    /// Take the seek the feed asked for. The feed holds its lanes until [`Self::seek_arrived`].
     fn take_seek_ns(&self) -> Option<i64>;
+    /// The taken seek is done and the lanes hold nothing read before it.
+    fn seek_arrived(&self);
     fn user_sequence(&self) -> u64;
     fn desired_audio_idx(&self) -> i32;
     fn applied_rate_permille(&self) -> i32;
