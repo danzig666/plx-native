@@ -1,5 +1,5 @@
 //! One-producer / one-consumer access-unit FIFO with byte-cap backpressure (was
-//! src/aq.c). The player consumer allocates an `AuQueue` and passes `&q`; `aq_pop`
+//! src/aq.c); the producer may also empty it (`aq_drain`, after a seek). The player consumer allocates an `AuQueue` and passes `&q`; `aq_pop`
 //! hands back a malloc'd `AuNode` the caller reads and frees. AuNode uses a flexible
 //! array member (`data[]`); AuQueue embeds pthread objects — both repr(C) so the
 //! layouts match glibc.
@@ -470,6 +470,18 @@ pub fn aq_pop(q: *mut AuQueue, eof_out: *mut c_int) -> *mut AuNode {
         }
         libc::pthread_mutex_unlock(ptr::addr_of_mut!((*q).m));
         n
+    }
+}
+
+/// Free every queued access unit and wake a producer parked on a full lane. Either thread may call it.
+pub fn aq_drain(q: *mut AuQueue) {
+    let mut eof: c_int = 0;
+    loop {
+        let n = aq_pop(q, &mut eof);
+        if n.is_null() {
+            break;
+        }
+        unsafe { libc::free(n as *mut c_void) };
     }
 }
 

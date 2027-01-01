@@ -213,7 +213,9 @@ pub fn stuck_seek_due(feed: &mut FeedResources, now: u32, feed_allowed: bool,
         && !eng.dv_start.landing_held() // the Dolby Vision guard holds this landing and reloads it itself
 }
 
-/// Retry an unanchored reopen. When the segment was already primed, a new Load owns recovery.
+/// Give an unanchored in-place seek another budget. The demux thread is sent off again only when that can
+/// help: to a newer target, or after it queued keyframes from elsewhere (`rebase_drops`, a failed
+/// `av_seek_frame`). A move that is merely slow is waited for; repeating it would start it over. When the segment was already primed, a new Load owns recovery.
 pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
     can_retry: bool) -> StuckSeekAction {
     let eng = feed.engine().expect("stuck seek belongs to live feed");
@@ -228,8 +230,12 @@ pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
             landing.epoch = FEED_SHARED.seek_epoch.load(Relaxed);
         }
         eng.seek_retries += 1;
-        FEED_SHARED.seek_to_ns.store(target_ns, Release);
-        FEED_SHARED.seek_target_ns.store(target_ns, Relaxed);
+        if target_ns != FEED_SHARED.seek_target_ns.load(Relaxed) || eng.rebase_drops > 0 {
+            drain_aq(eng); // read for the position this retry leaves
+            eng.rebase_drops = 0;
+            FEED_SHARED.seek_to_ns.store(target_ns, Release);
+            FEED_SHARED.seek_target_ns.store(target_ns, Relaxed);
+        }
         eng.seek_armed_at = now;
         StuckSeekAction::Retried(eng.seek_retries)
     } else {
@@ -238,8 +244,8 @@ pub fn retry_stuck_seek(feed: &mut FeedResources, now: u32, target_ns: i64,
 }
 
 /// Eligibility for applying a pending direct-play/transcode seek on this physical feed.
-pub fn pending_seek_ready(feed: &FeedResources, seek_reloads: bool) -> bool {
-    feed.pending_seek_ready(seek_reloads)
+pub fn pending_seek_ready(feed: &FeedResources) -> bool {
+    feed.pending_seek_ready()
 }
 
 /// One native Pause transition before an in-place seek. The common route owner chooses any
@@ -1416,7 +1422,10 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     // feeding first would present the file start for a frame before the seek repositions — a
     // visible jump. ----------
     maybe_begin_rebuffer(route, mt, eng, hooks);
-    if eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed() && FEED_TX.seek_to_ns.load(Relaxed) < 0 {
+    // An in-place seek's lanes hold packets from before the jump until the demux thread has arrived.
+    let reader_moving = eng.flushed
+        && (FEED_SHARED.seek_to_ns.load(Acquire) >= 0 || FEED_SHARED.demux_seeking.load(Acquire));
+    if eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed() && FEED_TX.seek_to_ns.load(Relaxed) < 0 && !reader_moving {
         if stream {
             // Two-lane feed, then the prime attempt — the ordering and the reason both live in
             // `feed_both_lanes_gated`, so this call site cannot drift from them.

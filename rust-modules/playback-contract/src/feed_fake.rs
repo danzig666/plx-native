@@ -32,7 +32,7 @@ pub enum FeedCall {
     PausedSeekStep { now: u32, route_flight: bool, claim_owns_pause: bool },
     StuckSeekDue { now: u32, feed_allowed: bool, route_flight: bool, budget_ms: u32 },
     RetryStuckSeek { now: u32, target_ns: i64, can_retry: bool },
-    PendingSeekReady { seek_reloads: bool },
+    PendingSeekReady,
     PrepareSeekPause,
     BeginSeekDiscontinuity,
     ApplyInplaceSeekPre { target_ns: i64, coalesced: u32 },
@@ -220,8 +220,8 @@ impl FeedSeek for FakeFeed {
     fn retry_stuck_seek(&mut self, now: u32, target_ns: i64, can_retry: bool) -> StuckSeekAction {
         self.answer(FeedCall::RetryStuckSeek { now, target_ns, can_retry }, |s| s.retry_stuck_seek)
     }
-    fn pending_seek_ready(&self, seek_reloads: bool) -> bool {
-        self.answer(FeedCall::PendingSeekReady { seek_reloads }, |s| s.pending_seek_ready)
+    fn pending_seek_ready(&self) -> bool {
+        self.answer(FeedCall::PendingSeekReady, |s| s.pending_seek_ready)
     }
     fn prepare_seek_pause(&mut self, _mt: &MainThread) -> SeekPause {
         self.answer(FeedCall::PrepareSeekPause, |s| s.seek_pause)

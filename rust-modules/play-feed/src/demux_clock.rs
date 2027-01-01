@@ -233,9 +233,16 @@ impl DemuxClock for FeedDemuxClock {
     fn seeking(&self) -> bool { FEED_SHARED.seeking.load(Ordering::Relaxed) }
     fn take_seek_ns(&self) -> Option<i64> {
         FEED_SHARED.with_active_demux_epoch(self.observer.native_epoch, || {
-            let ns = FEED_SHARED.seek_to_ns.swap(-1, Ordering::Acquire);
+            if FEED_SHARED.seek_to_ns.load(Ordering::Acquire) < 0 { return None; }
+            // Raised before the mailbox empties, so the feed never sees neither.
+            FEED_SHARED.demux_seeking.store(true, Ordering::Release);
+            let ns = FEED_SHARED.seek_to_ns.swap(-1, Ordering::AcqRel);
             (ns >= 0).then_some(ns)
         }).flatten()
+    }
+    fn seek_arrived(&self) {
+        let _ = FEED_SHARED.with_active_demux_epoch(self.observer.native_epoch, ||
+            FEED_SHARED.demux_seeking.store(false, Ordering::Release));
     }
     fn user_sequence(&self) -> u64 { FEED_SHARED.hls_user_sequence() }
     fn desired_audio_idx(&self) -> i32 { FEED_SHARED.desired_audio_idx.load(Ordering::Relaxed) }
@@ -537,6 +544,22 @@ mod tests {
         FEED_SHARED.seek_to_ns.store(222_000_000, Ordering::Release);
         assert_eq!(first.clock().take_seek_ns(), None, "retired worker consumed next seek");
         assert_eq!(next.clock().take_seek_ns(), Some(222_000_000));
+    }
+
+    #[test]
+    fn a_taken_seek_reads_as_moving_until_the_reader_says_it_arrived() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        FEED_SHARED.reset_session();
+        let epoch = FEED_SHARED.begin_native_session().expect("native epoch");
+        let demux = capture(AttemptId::new(5, 1), epoch);
+        assert_eq!(demux.clock().take_seek_ns(), None);
+        assert!(!FEED_SHARED.demux_seeking.load(Ordering::Acquire), "nothing to seek to");
+        FEED_SHARED.seek_to_ns.store(222_000_000, Ordering::Release);
+        assert_eq!(demux.clock().take_seek_ns(), Some(222_000_000));
+        assert!(FEED_SHARED.demux_seeking.load(Ordering::Acquire));
+        demux.clock().seek_arrived();
+        assert!(!FEED_SHARED.demux_seeking.load(Ordering::Acquire));
     }
 
     #[test]

@@ -124,8 +124,8 @@ impl FeedSeek for FeedBackend {
         feed_pump::retry_stuck_seek(&mut self.resources, now, target_ns, can_retry)
     }
 
-    fn pending_seek_ready(&self, seek_reloads: bool) -> bool {
-        feed_pump::pending_seek_ready(&self.resources, seek_reloads)
+    fn pending_seek_ready(&self) -> bool {
+        feed_pump::pending_seek_ready(&self.resources)
     }
 
     fn prepare_seek_pause(&mut self, mt: &MainThread) -> SeekPause {
@@ -650,7 +650,7 @@ pub(crate) mod tests {
         let control: &mut dyn FeedControl = &mut backend;
         assert!(control.sample().is_none());
         assert!(!control.defer_preview_join());
-        assert!(!control.pending_seek_ready(false));
+        assert!(!control.pending_seek_ready());
         assert!(!control.begin_seek_discontinuity());
     }
 
@@ -2180,6 +2180,7 @@ pub(crate) mod tests {
         b1.apply_inplace_seek_pre(&mt, 5_000_000_000, 0);
         b1.apply_inplace_seek_post(5_000_000_000, 100);
         FEED_TX.seek_to_ns.store(-1, AOrd::Release);
+        FEED_SHARED.seek_to_ns.store(-1, AOrd::Release); // the demux thread took it and arrived
         h1.script(|s| {
             s.clock = ClockSample::Known {
                 media: Timestamp(10_000_000_000),
@@ -2796,6 +2797,7 @@ pub(crate) mod tests {
         backend.apply_inplace_seek_pre(&mt, 15_000_000_000, 0);
         backend.apply_inplace_seek_post(15_000_000_000, 20);
         FEED_TX.seek_to_ns.store(-1, std::sync::atomic::Ordering::Release);
+        FEED_SHARED.seek_to_ns.store(-1, std::sync::atomic::Ordering::Release); // the demux thread took it and arrived
         {
             let eng = backend.resources_mut().engine().unwrap();
             let qv_ptr = aq::queue_ptr(&mut eng.aq_video);
@@ -2810,7 +2812,7 @@ pub(crate) mod tests {
         assert!(backend.resources_mut().engine().unwrap().flushed);
         assert!(backend.resources_mut().engine().unwrap().rebase_pending);
         assert!(
-            backend.pending_seek_ready(false),
+            backend.pending_seek_ready(),
             "pending_seek_ready must remain true after SeekAnswer::NeedsReopen even when effective_seek_style stays FlushAndRefeed"
         );
 

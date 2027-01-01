@@ -8965,6 +8965,12 @@ pub fn demux(
                             *packer = receiver::Mat::default();
                         }
                         session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
+                        // Whatever was queued was read before the move; the feed waits for this.
+                        crate::aq::aq_drain(aq_p);
+                        crate::aq::aq_drain(aqa_p);
+                        session.clock().seek_arrived();
+                        // A newer jump may have been asked for meanwhile: take it before reading here.
+                        continue;
                     }
                     let r = av_read_frame(fmt, pkt);
                     if frame_read_failed(&mut state, r) {

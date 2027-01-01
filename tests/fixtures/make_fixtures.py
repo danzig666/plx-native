@@ -78,10 +78,10 @@ out of the finished file with ffprobe, and a mismatch is a hard error naming bot
  5. `testsrc` (v1) IS A NEAR-STATIC PATTERN: ~181 kbit/s at 1080p CRF18. `testsrc2` at
     identical settings is ~7,830 kbit/s — and real Creative-Commons footage measured 7,560,
     i.e. 3% BELOW testsrc2. So testsrc2 is the base here, everywhere. Bitrate is not
-    cosmetic: `seek_rapid_h264` and `seek_rapid_hevc_4k` assert `coalesced=n>=1`, which
+    cosmetic: `seek_rapid_h264` and `seek_rapid_hevc_4k` assert that a tap outran a seek, which
     needs a seek still resolving ~50 ms after it was issued. Against a 181 kbit/s source
-    every seek in the burst completes before the next tap and nothing ever coalesces — the
-    case passes its other assertions and covers the merge path zero times. So the two
+    every seek in the burst completes before the next tap and none is ever outrun — the
+    case covers replacing an unlanded seek zero times. So the two
     shapes carrying a rapid-seek case declare a `min_mbit` FLOOR, and `verify()` asserts
     it out of the finished file. It is a floor and not a comment because a CRF is not a
     bitrate: this file once carried a comment claiming those two shapes "get the higher
@@ -865,8 +865,8 @@ def fit_scale(lines, vw, vh):
 # `crf` is chosen per shape against the size budget: the whole set is ~2.5 GB. The two
 # shapes carrying a rapid-seek case (movie_h264_ac3_1080p, episode_hevc_4k_hdr10_eac3)
 # additionally declare `min_mbit`, a measured floor verify() reads back out of the finished
-# file — because seek COALESCING is what those cases grade and a thin stream never
-# coalesces (trap 5). This comment used to claim those two "get the higher bitrates" while
+# file — because a tap outrunning a seek is what those cases grade and a thin stream is
+# never outrun (trap 5). This comment used to claim those two "get the higher bitrates" while
 # the H.264 one sat at the same CRF as the two shapes with no seek case at all; a CRF is
 # not a bitrate, which is why the floor is asserted now instead of narrated.
 # =======================================================================================
@@ -3021,7 +3021,7 @@ def verify(key, spec, dur, path, ep=None):
         floor = spec.get("min_mbit")
         if floor and rec["bitrate_mbit"] < floor:
             problems.append("%.2f Mbit/s, wanted at least %.2f — a rapid-seek case grades "
-                            "seek COALESCING and a thin stream never coalesces (trap 5)"
+                            "a tap outrunning a seek and a thin stream is never outrun (trap 5)"
                             % (rec["bitrate_mbit"], floor))
 
     # The burned-in layout, read back out of the container rather than restated from the

@@ -38,15 +38,10 @@ fn set_state(ps: &mut crate::route::PlaybackSession, s: plx_playback_contract::r
     ps.step_readout(super::readout::ReadoutEvent::StateDerived(s));
 }
 
-/// How many seek requests this pump seek MERGED — i.e. requests that arrived while an earlier
-/// seek was still resolving and so never got a seek of their own. Reset as it's read, so each
-/// logged seek reports only the requests it consumed.
-///
-/// The count is what makes coalescing observable. `seek_to_ns` only ever holds the newest target,
-/// so a burst of six taps and a single tap leave identical state behind; and the burst is applied
-/// by whichever of two paths wins a race with the stuck-watchdog, which log different lines.
-/// Counting either line therefore measures PMS latency, not merging — `coalesced=` measures
-/// merging directly, and both paths report it.
+/// How many seek requests this pump seek MERGED, i.e. requests a newer one overwrote before the pump
+/// took any of them, so they never got a seek of their own. Reset as it's read. `seek_to_ns` only ever
+/// holds the newest target, so without the count such a burst and a single tap leave identical logs. A
+/// request that arrives after the pump took the last one replaces that seek and is not counted.
 /// Whether a direct-play seek in `style` is a full fresh `Load` (`engine::reload_at`) rather than an
 /// in-place one. Only `SeekStyle::ReopenOnly` is: in-place modes seek without reopening.
 pub fn seek_reloads(style: SeekStyle) -> bool {
@@ -1893,16 +1888,12 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         }
     }
 
-    // ---------- an in-place seek is still resolving (flushed, not yet re-anchored): COALESCE.
-    // Firing another now would race the demux reopen (rapid tap-seeks) and the rebase guard would
-    // then eat everything → stuck. Hold the latest requested target (it stays the readout's pending target) and
-    // process it once this seek anchors. If it hasn't anchored within SEEK_STUCK_MS the reopen was
-    // lost — first RETRY the reopen cheaply (re-interrupt the demuxer + re-arm), and only fall back
-    // to a full (slow) reload if the retries also fail.
-    // SEEK_STUCK_MS must comfortably exceed a real reopen+av_seek+first-keyframe on 4K HEVC over
-    // PMS (~700ms): the retry closes the demux socket, so a premature watchdog KILLS an open that
-    // was about to succeed and restarts it — at 500ms a rapid tap-burst self-DoS'd into the
-    // reload fallback every time (caught by the seek_rapid harness cases).
+    // ---------- an in-place seek is still resolving (flushed, not yet re-anchored). A newer target
+    // replaces it in the plain pending-seek branch below: the demux thread takes the newest one as soon as
+    // it has finished the move it is making, and the feed sends nothing until it arrived
+    // (`FeedShared::demux_seeking`). If the seek hasn't anchored within SEEK_STUCK_MS it gets two more
+    // budgets, in which the demux thread is re-sent only if its move went wrong (`retry_stuck_seek`),
+    // and only then a full (slow) reload. A real av_seek+first-keyframe on 4K HEVC over PMS is ~700ms.
     // A claim's worker owns `ControlPhase::Applying` and has no vocabulary for a seek reload
     // reaching in and replacing the encoder/engine out from under it (see `route::flight_outstanding`'s own
     // doc). Skip both this branch and the plain pending-seek branch below while one is in flight —
@@ -1921,7 +1912,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         match pa.retry_stuck_seek(now, tgt, !(seek_reloads(seek_style(ps)) || requeued_reload)) {
             plx_playback_contract::feed::StuckSeekAction::Retried(retries) => {
                 super::log(&format!(
-                    "seek: in-place stuck → retry reopen at {}s (#{}) coalesced={}",
+                    "seek: in-place stuck → another try at {}s (#{}) coalesced={}",
                     tgt / 1_000_000_000, retries, taken.map_or(0, |t| t.coalesced),
                 ));
             }
@@ -1938,14 +1929,11 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
     let requeued_reload = ps.readout().raw().seek_requeue.epoch != 0;
-    let reload_seek = seek_reloads(seek_style(ps)) || requeued_reload;
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(reload_seek)
+    if pa.pending_seek_ready()
         && t >= 0
         && !crate::route::original_recovery_pending()
         && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
-        // coalesce: don't stack in-place seeks. Not in `Reload` mode: a refused native `Seek`
-        // leaves the engine flushed and re-posts the target for exactly this branch to reload at.
         && super::duration_ns(ps).unwrap_or(0) > 0
         && (is_transcode || ps.readout().raw().file_size > 0)
     {
@@ -7360,6 +7348,107 @@ mod native_seek_pump_tests {
         assert!(!rig.pa.host_sink().clock_running(), "the physical clock is held again");
         assert!(reloads().is_empty());
     }
+    /// A second press while the first jump is still on its way (an LG C3, 2027-01-01): it waited for the
+    /// first to land, which the feed would not do while a press waited, until the stuck-watchdog fired.
+    #[test]
+    fn a_press_during_an_unlanded_seek_replaces_it_at_once() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new_neutral();
+        rig.arm(TARGET_NS);
+        let newer = TARGET_NS - 5_000_000_000;
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, newer);
+        for _ in 0..3 {
+            rig.frame();
+        }
+        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), newer, "the reader is sent to the newest target");
+        assert_eq!(FEED_SHARED.seek_target_ns.load(Relaxed), newer);
+        rig.land_keyframe_aus(newer, 80);
+        for _ in 0..20 {
+            rig.frame();
+        }
+        assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the newest jump landed");
+        assert_eq!(rig.pa.host_sink().seek_log(), vec![newer / 1_000_000], "one Seek, for the newest press");
+        assert!(reloads().is_empty());
+    }
+
+    /// Until the reader has moved, what it queues is from before the jump. A keyframe there is within the
+    /// stale guard's 6 s of a 5 s jump back, so only the reader itself can say where its packets are from.
+    #[test]
+    fn a_keyframe_read_before_the_reader_moved_never_lands_a_seek() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new_neutral();
+        rig.arm(TARGET_NS);
+        rig.land_keyframe_aus(TARGET_NS + 4_000_000_000, 10);
+        FEED_SHARED.seek_to_ns.store(TARGET_NS, Release); // the reader has not taken the jump yet
+        for _ in 0..3 {
+            rig.frame();
+        }
+        assert!(rig.pa.host_sink().seek_log().is_empty(), "a packet from before the jump set the new position");
+        FEED_SHARED.demux_seeking.store(true, Release); // taken, `av_seek_frame` running
+        FEED_SHARED.seek_to_ns.store(-1, Release);
+        for _ in 0..3 {
+            rig.frame();
+        }
+        assert!(rig.pa.host_sink().seek_log().is_empty(), "nor while the reader is moving");
+        assert!(rig.eng().rebase_pending);
+    }
+
+    /// A jump slower than the watchdog's budget (one budget is 1.2 s): asking the reader for the same place
+    /// again only starts its move over, so it would never land in place.
+    #[test]
+    fn a_slow_jump_is_waited_for_not_restarted() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new_neutral();
+        rig.arm(TARGET_NS);
+        FEED_SHARED.demux_seeking.store(true, Release); // taken, `av_seek_frame` running
+        FEED_SHARED.seek_to_ns.store(-1, Release);
+        for _ in 0..2 {
+            rig.now += 1_300;
+            rig.frame();
+            assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), -1, "the reader is not sent there a second time");
+        }
+        FEED_SHARED.demux_seeking.store(false, Release);
+        rig.land_keyframe_aus(TARGET_NS, 80);
+        for _ in 0..20 {
+            rig.frame();
+        }
+        assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the slow jump landed");
+        assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000]);
+        assert!(reloads().is_empty());
+    }
+
+    /// A keyframe from far off the target says the reader's move failed: then sending it again can help.
+    #[test]
+    fn a_reader_that_ended_up_elsewhere_is_sent_again() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new_neutral();
+        rig.arm(TARGET_NS);
+        rig.land_keyframe_aus(TARGET_NS + 60_000_000_000, 10);
+        rig.frame();
+        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), -1);
+        rig.now += 1_300;
+        rig.frame();
+        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), TARGET_NS);
+        assert!(reloads().is_empty());
+    }
+
+    /// A press the watchdog takes up moves the target, so packets read for the old one go with it.
+    #[test]
+    fn a_stuck_retry_to_a_newer_target_discards_what_was_read_for_the_old_one() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new_neutral();
+        rig.arm(TARGET_NS);
+        rig.land_keyframe_aus(TARGET_NS, 10);
+        FEED_SHARED.demux_seeking.store(true, Release);
+        let newer = TARGET_NS - 5_000_000_000;
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, newer);
+        rig.now += 5_000;
+        rig.frame();
+        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), newer, "the retry");
+        let qv = &mut **rig.eng().aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
+        assert_eq!(plx_play_feed::aq::aq_bytes(qv), 0);
+    }
+
     #[test]
     fn a_bare_paused_request_seek_is_owned_by_the_dispatcher_not_the_mid_seek_branch() {
         let _serial = plx_base::testlock::serial();

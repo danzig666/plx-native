@@ -2387,8 +2387,8 @@ impl PlayerAdapter {
             |feed| feed.retry_stuck_seek(now, target_ns, can_retry))
     }
 
-    pub(super) fn pending_seek_ready(&mut self, seek_reloads: bool) -> bool {
-        self.physical.feed().is_some_and(|feed| feed.pending_seek_ready(seek_reloads))
+    pub(super) fn pending_seek_ready(&mut self) -> bool {
+        self.physical.feed().is_some_and(|feed| feed.pending_seek_ready())
     }
     /// One native Pause transition before an in-place seek. A composition with no feed has no
     /// native session to pause: `Busy`, so the seek waits and applies nothing.

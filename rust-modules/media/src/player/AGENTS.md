@@ -842,7 +842,10 @@ something.
   one, else the remembered one. The key and codec are read from the playing item.
 - **A seek NEVER interrupts the demuxer.** The pump publishes the target in `FEED_SHARED.seek_to_ns` and the
   demux thread — the only thread that touches the `AVFormatContext` — `av_seek_frame`s on it
-  between two reads. Do not reintroduce an interrupt: the pump used to `shutdown(2)` the socket to
+  between two reads, then empties the lanes and clears `FEED_SHARED.demux_seeking`. Until then the feed sends nothing
+  (`feed_pump::tick_presentation`): what is queued was read before the jump, and a keyframe of it is within
+  the stale guard's 6 s of a 5 s jump back. A newer target REPLACES a seek that has not landed
+  (`FeedResources::pending_seek_ready` does not wait for it). Do not reintroduce an interrupt: the pump used to `shutdown(2)` the socket to
   break the read so the outer loop would reopen and seek, and it could not work, because our AVIO
   is **seekable** (`seek_cb` reopens with a byte `Range`), so libavformat treats the broken read as
   recoverable, calls `seek_cb`, gets a fresh connection at the same offset and reads on.

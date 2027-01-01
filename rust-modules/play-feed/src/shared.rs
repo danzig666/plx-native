@@ -357,6 +357,9 @@ pub struct Shared {
     // interrupts the demuxer to make this happen; a `seek_byte` reopen trigger and a `next_url`
     // used to sit alongside it for that, and neither could ever fire (see ff.rs).
     pub seek_to_ns: AtomicI64,
+    // demux (D) -> feed (M): D has taken `seek_to_ns` and is still moving. What it queued before it arrived
+    // is from the old position, so D empties the lanes before it clears this.
+    pub demux_seeking: AtomicBool,
     // the in-place seek's target content-ns, for the feed's rebase guard (drop stale drifted
     // keyframes). Distinct from seek_to_ns, which the demuxer consumes as it seeks. -1 = none.
     pub seek_target_ns: AtomicI64,
@@ -886,6 +889,7 @@ impl Shared {
             pts_shift: AtomicI64::new(0),
             disp_base: AtomicI64::new(0),
             seek_to_ns: AtomicI64::new(-1),
+            demux_seeking: AtomicBool::new(false),
             seek_target_ns: AtomicI64::new(-1),
             seeking: AtomicBool::new(false),
             seek_display_ns: AtomicI64::new(-1),
@@ -1341,6 +1345,7 @@ impl Shared {
         self.pts_shift.store(0, Ordering::Relaxed);
         self.disp_base.store(0, Ordering::Relaxed);
         self.seek_to_ns.store(-1, Ordering::Relaxed);
+        self.demux_seeking.store(false, Ordering::Relaxed);
         self.seek_target_ns.store(-1, Ordering::Relaxed);
         self.seeking.store(false, Ordering::Relaxed);
         self.seek_display_ns.store(-1, Ordering::Relaxed);
